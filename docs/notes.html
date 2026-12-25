@@ -186,6 +186,12 @@
           flex:0 0 auto;transition:transform .1s}
   html[data-theme="dark"] .swatch{border-color:rgba(255,255,255,.22)}
   .swatch.on{transform:scale(1.16);box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+  .csep{width:1px;height:20px;background:var(--line);flex:0 0 auto;margin:0 1px}
+  .swatch.custompick{position:relative;overflow:hidden;border-color:transparent;
+    background:conic-gradient(from 0deg,#ff3b30,#ff9500,#ffcc00,#34c759,#0a84ff,#5e5ce6,#af52de,#ff2d95,#ff3b30)}
+  .swatch.custompick::after{content:'+';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    color:#fff;font-weight:800;font-size:15px;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+  .swatch.custompick input{position:absolute;inset:0;opacity:0;width:100%;height:100%;border:0;padding:0;cursor:pointer}
   .colors{display:flex;gap:6px;align-items:center;padding:0 2px;flex:0 0 auto}
   .sizes{display:flex;gap:4px;align-items:center;padding:0 2px;flex:0 0 auto}
   /* 펜 즐겨찾기(프리셋) — 탭: 적용 / 길게: 저장·삭제 */
@@ -1635,12 +1641,33 @@ function openOutline(){
 }
 function buildColorBar(){
   const c=$('#colors'); c.innerHTML='';
-  COLORS.slice(0,7).forEach(col=>{
+  const base=COLORS.slice(0,7);
+  base.forEach(col=>{
     const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
     if(col===color) s.classList.add('on');
-    s.onclick=()=>{ color=col; refreshToolColor(); buildColorBar(); };
+    s.onclick=()=>setColor(col);
     c.appendChild(s);
   });
+  // 최근 사용한 사용자 지정 색
+  const rec=(db.recentColors||[]).filter(col=>!base.includes(col)).slice(0,3);
+  if(rec.length){ c.appendChild(el('span','csep')); }
+  rec.forEach(col=>{
+    const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
+    if(col===color) s.classList.add('on');
+    s.onclick=()=>setColor(col);
+    c.appendChild(s);
+  });
+  // 사용자 지정 색 선택 칩
+  const pick=el('label','swatch custompick'); pick.title='사용자 지정 색';
+  const ci=el('input'); ci.type='color'; ci.value=(color[0]==='#'&&color.length===7)?color:'#000000';
+  ci.oninput=()=>setColor(ci.value);
+  pick.appendChild(ci); c.appendChild(pick);
+}
+function setColor(col){ color=col; refreshToolColor(); pushRecent(col); buildColorBar(); }
+function pushRecent(col){
+  if(!col || COLORS.slice(0,7).includes(col)) return;   // 기본 스와치는 최근색에 넣지 않음
+  let r=Array.isArray(db.recentColors)?db.recentColors:[];
+  r=r.filter(c=>c!==col); r.unshift(col); db.recentColors=r.slice(0,6); save();
 }
 function buildSizeBar(){
   const box=$('#sizes'); box.innerHTML='';
@@ -1680,12 +1707,12 @@ function openToolPop(btn){
     p.insertAdjacentHTML('beforeend',`<h4>색상</h4>`);
     const grid=el('div','palette');
     COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')+(col===color?' on':'')); s.style.background=col;
-      s.onclick=()=>{ color=col; refreshToolColor(); buildColorBar();
+      s.onclick=()=>{ setColor(col);
         grid.querySelectorAll('.swatch').forEach(x=>x.classList.remove('on')); s.classList.add('on'); };
       grid.appendChild(s); });
     p.appendChild(grid);
     const cust=el('div','custom'); const ci=el('input'); ci.type='color'; ci.value= color[0]==='#'&&color.length===7?color:'#000000';
-    ci.oninput=()=>{ color=ci.value; refreshToolColor(); buildColorBar(); };
+    ci.oninput=()=>{ setColor(ci.value); };
     cust.appendChild(ci); cust.appendChild(document.createTextNode('사용자 지정 색')); p.appendChild(cust);
   }
   // 굵기 슬라이더
