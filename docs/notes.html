@@ -212,6 +212,29 @@
   #notesearch .nspg{flex:0 0 auto;font-weight:800;font-size:13px;color:var(--accent);min-width:42px}
   #notesearch .nssnip{flex:1;font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #notesearch .nsempty{padding:26px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.7}
+  /* 썸네일 북마크 별 */
+  .thumb .bm{position:absolute;top:5px;left:5px;width:24px;height:24px;border-radius:7px;display:flex;align-items:center;justify-content:center;
+             font-size:15px;color:rgba(0,0,0,.28);background:rgba(255,255,255,.72);box-shadow:0 1px 3px rgba(0,0,0,.18)}
+  .thumb .bm.on{color:#ffb300}
+  html[data-theme="dark"] .thumb .bm{background:rgba(20,24,30,.7);color:rgba(255,255,255,.35)}
+  html[data-theme="dark"] .thumb .bm.on{color:#ffcf3f}
+  /* 목차·북마크 패널 */
+  #outline{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 16px);transform:translateX(-50%);z-index:60;
+           width:min(560px,calc(100vw - 24px));max-height:74vh;display:flex;flex-direction:column;
+           background:var(--panel);border-radius:16px;box-shadow:var(--shadow);overflow:hidden}
+  #outline .olhead{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);font-size:16px}
+  #outline .olhead #olClose{color:var(--accent);font-weight:600;font-size:15px;background:none;padding:4px 6px}
+  #outline .olbody{overflow:auto;padding:6px}
+  #outline .olsec{font-size:12px;font-weight:800;color:var(--muted);padding:10px 10px 4px;letter-spacing:.3px}
+  #outline .olrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:10px;border-radius:10px;background:none;color:var(--ink)}
+  #outline .olrow:hover{background:var(--panel2)}
+  #outline .olrow.cur{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+  #outline .olpg{flex:0 0 auto;min-width:30px;text-align:center;font-weight:800;font-size:13px;color:var(--accent)}
+  #outline .oltitle{flex:1;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #outline .oltitle.empty{color:var(--muted)}
+  #outline .olstar{flex:0 0 auto;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:8px;font-size:17px;color:var(--muted)}
+  #outline .olstar.on{color:#ffb300}
+  #outline .olstar:hover{background:var(--panel)}
   .sizedot{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
            color:var(--ink)}
   .sizedot.on{background:var(--panel2)}
@@ -1384,6 +1407,7 @@ function closeTab(id){
 $('#backBtn').onclick=closeEditor;
 $('#newTabBtn').onclick=openNewNote;
 $('#searchBtn').onclick=openNoteSearch;
+$('#outlineBtn').onclick=openOutline;
 
 /* ============================ 도구 UI ============================ */
 const COLOR_TOOLS=['pen','ballpen','glow','highlighter','shape'];
@@ -1533,6 +1557,41 @@ function drawSearchFlash(c){
   for(const t of (page.texts||[])){ if((t.text||'').toLowerCase().includes(q)){ const bb=textBBox(t);
     c.fillRect(bb.x-4,bb.y-2,(bb.x2-bb.x)+8,(bb.y2-bb.y)+4); } }
   c.restore();
+}
+/* ---------- 북마크 + 목차(Outline) ---------- */
+function bmList(){ if(!Array.isArray(nb.bookmarks)) nb.bookmarks=[]; return nb.bookmarks; }
+function isBm(p){ return !!(nb && Array.isArray(nb.bookmarks) && nb.bookmarks.includes(p.id)); }
+function toggleBm(p){ const a=bmList(); const i=a.indexOf(p.id); if(i>=0)a.splice(i,1); else a.push(p.id); dirtyNbs.add(nb.id); save(); }
+function pageOutlineTitle(p){
+  if(p.texts&&p.texts.length){ const t=p.texts.slice().sort((a,b)=>(a.y-b.y)||(a.x-b.x))[0];
+    const s=(t.text||'').split('\n').find(x=>x.trim()); if(s) return s.trim().slice(0,40); }
+  if(p.pdfText){ const s=p.pdfText.replace(/\s+/g,' ').trim(); if(s) return s.slice(0,40); }
+  return '';
+}
+function openOutline(){
+  if(!nb) return;
+  $('#outline')?.remove(); $('#olbd')?.remove();
+  const bd=el('div','backdrop'); bd.id='olbd'; bd.style.zIndex=58; document.body.appendChild(bd);
+  const box=el('div'); box.id='outline';
+  const close=()=>{ box.remove(); bd.remove(); };
+  const rowHtml=(i)=>{ const p=nb.pages[i]; const title=pageOutlineTitle(p);
+    return `<button class="olrow${i===pi?' cur':''}" data-i="${i}">
+      <span class="olpg">${i+1}</span>
+      <span class="oltitle${title?'':' empty'}">${title?esc(title):'(빈 쪽)'}</span>
+      <span class="olstar${isBm(p)?' on':''}" data-bm="${i}" title="북마크" aria-label="북마크 토글">${isBm(p)?'★':'☆'}</span></button>`; };
+  const bms=nb.pages.map((_,i)=>i).filter(i=>isBm(nb.pages[i]));
+  let html=`<div class="olhead"><b>목차 · 북마크</b><button id="olClose">닫기</button></div><div class="olbody">`;
+  if(bms.length){ html+=`<div class="olsec">⭐ 북마크</div>`+bms.map(rowHtml).join('')+`<div class="olsec">전체 쪽 · ${nb.pages.length}</div>`; }
+  html+=nb.pages.map((_,i)=>rowHtml(i)).join('')+`</div>`;
+  box.innerHTML=html; document.body.appendChild(box);
+  bd.onclick=close; box.querySelector('#olClose').onclick=close;
+  box.querySelector('.olbody').addEventListener('click',e=>{
+    const star=e.target.closest('.olstar');
+    if(star){ e.stopPropagation(); const i=+star.dataset.bm; toggleBm(nb.pages[i]);
+      if($('#pages').classList.contains('open')) buildPageList(); openOutline(); return; }
+    const row=e.target.closest('.olrow'); if(!row) return; const i=+row.dataset.i; close(); gotoPage(i);
+  });
+  setTimeout(()=>{ box.querySelector('.olrow.cur')?.scrollIntoView({block:'center'}); },30);
 }
 function buildColorBar(){
   const c=$('#colors'); c.innerHTML='';
@@ -3029,7 +3088,10 @@ function buildPageList(){
     box.appendChild(cv);
     const n=el('div','n'); n.textContent=k+1; box.appendChild(n);
     const del=el('div','del'); del.textContent='×'; box.appendChild(del);
-    box.onclick=e=>{ if(e.target===del){ delPage(k); } else gotoPage(k); };
+    const bm=el('div','bm'+(isBm(pg)?' on':'')); bm.textContent=isBm(pg)?'★':'☆'; bm.title='북마크'; box.appendChild(bm);
+    box.onclick=e=>{ if(e.target===del){ delPage(k); }
+      else if(e.target===bm){ toggleBm(pg); bm.classList.toggle('on',isBm(pg)); bm.textContent=isBm(pg)?'★':'☆'; }
+      else gotoPage(k); };
     box.dataset.k=k;
     list.appendChild(box);
   });
