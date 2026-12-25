@@ -189,6 +189,16 @@
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{transition-duration:.001ms!important;animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}
   }
+  /* 확대해서 쓰기 스트립 */
+  #zoomwrite{position:absolute;left:0;right:0;bottom:0;height:196px;display:none;flex-direction:column;
+    background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -8px 24px rgba(0,0,0,.14);z-index:30}
+  #zoomwrite.open{display:flex}
+  #zoomwrite .zwbar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);flex:0 0 auto}
+  #zoomwrite .zwbar button{height:30px;min-width:34px;padding:0 10px;border-radius:9px;background:var(--panel2);color:var(--ink);font-size:14px;font-weight:600}
+  #zoomwrite .zwbar #zwClose{margin-left:0}
+  #zoomwrite .zwhint{flex:1;text-align:center;color:var(--muted);font-size:12.5px}
+  #zwCanvas{flex:1;width:100%;min-height:0;touch-action:none;background:var(--paper,#fff);cursor:crosshair}
+  @media (max-width:560px){ #zoomwrite{height:168px} #zoomwrite .zwhint{display:none} }
   .csep{width:1px;height:20px;background:var(--line);flex:0 0 auto;margin:0 1px}
   .swatch.custompick{position:relative;overflow:hidden;border-color:transparent;
     background:conic-gradient(from 0deg,#ff3b30,#ff9500,#ffcc00,#34c759,#0a84ff,#5e5ce6,#af52de,#ff2d95,#ff3b30)}
@@ -581,6 +591,7 @@
     <button class="gnicon" id="pagesBtn" title="페이지" aria-label="페이지 목록"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M9.2 4.5v15"/></svg></button>
     <button class="gnicon" id="searchBtn" title="노트에서 찾기" aria-label="이 노트에서 찾기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.3"/><path d="M15.8 15.8l4 4"/></svg></button>
     <button class="gnicon" id="outlineBtn" title="목차·북마크" aria-label="목차와 북마크"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6.5h12M8 12h12M8 17.5h12"/><path d="M4 6.5h.01M4 12h.01M4 17.5h.01"/></svg></button>
+    <button class="gnicon" id="zoomWriteBtn" title="확대해서 쓰기" aria-label="확대해서 쓰기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/><path d="M10.5 7.8v5.4M7.8 10.5h5.4"/></svg></button>
     <span class="gnsep"></span>
     <div class="rgroup" id="toolset" style="display:flex">
       <button class="rtool on" data-tool="pen" title="만년필 (1)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 4.2c2-1.6 4.4-2.1 5.4-1.1s.5 3.4-1.1 5.4L9.6 16.6 5 19l2.4-4.6z"/><circle cx="11.9" cy="12.1" r="1.1"/><path d="M11.2 13L7.4 16.8"/></svg></button>
@@ -637,6 +648,17 @@
 
   <div id="stage">
     <canvas id="board"></canvas>
+    <!-- 확대해서 쓰기(Zoom-Write) 스트립 -->
+    <div id="zoomwrite">
+      <div class="zwbar">
+        <button id="zwPrev" title="왼쪽" aria-label="칸 왼쪽으로">◀</button>
+        <button id="zwNext" title="오른쪽" aria-label="칸 오른쪽으로">▶</button>
+        <button id="zwLine" aria-label="다음 줄">⏎ 다음 줄</button>
+        <span class="zwhint">아래 칸에 크게 쓰면 페이지엔 작게 들어가요</span>
+        <button id="zwClose" title="닫기" aria-label="확대 쓰기 닫기">✕</button>
+      </div>
+      <canvas id="zwCanvas"></canvas>
+    </div>
   </div>
 
   <!-- 페이지 썸네일 패널 -->
@@ -1425,6 +1447,7 @@ function showGestureHelp(){
 function closeEditor(){
   commitSuspended();
   clearImgSel();
+  closeZoomWrite();
   saveNow();
   commitText();
   $('#editor').classList.add('hidden');
@@ -1457,6 +1480,11 @@ $('#backBtn').onclick=closeEditor;
 $('#newTabBtn').onclick=openNewNote;
 $('#searchBtn').onclick=openNoteSearch;
 $('#outlineBtn').onclick=openOutline;
+$('#zoomWriteBtn').onclick=openZoomWrite;
+$('#zwClose').onclick=closeZoomWrite;
+$('#zwLine').onclick=zwNextLine;
+$('#zwPrev').onclick=()=>zwNudge(-1);
+$('#zwNext').onclick=()=>zwNudge(1);
 /* 접근성: 아이콘 SVG는 보조기기에서 숨기고, 제목만 있는 도구 버튼에 라벨 부여 */
 (function initA11y(){
   const hideIcons=root=>{ (root.querySelectorAll?root.querySelectorAll('svg'):[]).forEach(s=>s.setAttribute('aria-hidden','true')); if(root.tagName==='svg') root.setAttribute('aria-hidden','true'); };
@@ -1970,13 +1998,97 @@ function render(){
   drawTextSelection(ctx);
   drawImgSelection(ctx);
   drawSearchFlash(ctx);
+  drawZoomWindow(ctx);
   ctx.restore();
   drawLassoPath();
   positionSelbar();
   positionTxtbar();
   positionImgbar();
+  if(zw) drawZoomStrip();
 }
 function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+
+/* ============================ 확대해서 쓰기(Zoom-Write) ============================ */
+// 하단 스트립에 크게 쓰면, 페이지의 작은 '포커스 창' 영역에 실제 크기로 들어간다.
+let zw=null;   // {x,y,z,active,pid}
+const ZW_PENS=['pen','ballpen','highlighter','glow'];
+function zwTool(){ return ZW_PENS.includes(tool)?tool:'pen'; }
+function zwSource(){ const cv=$('#zwCanvas'); return { sw: cv.clientWidth/zw.z, sh: cv.clientHeight/zw.z }; }
+function openZoomWrite(){
+  if(!page){ return; }
+  if(zw){ closeZoomWrite(); return; }
+  zw={ x:30, y:46, z:3.4, active:null, pid:null };
+  $('#zoomwrite').classList.add('open');
+  $('#zoomWriteBtn').classList.add('active');
+  bindZoomCanvas();
+  requestAnimationFrame(()=>{ clampZoom(); drawZoomStrip(); scheduleRender(); });
+  toast('확대해서 쓰기 — 아래 칸에 크게 쓰면 페이지엔 작게 들어가요');
+}
+function closeZoomWrite(){ if(!zw) return; zw=null; $('#zoomwrite').classList.remove('open'); $('#zoomWriteBtn').classList.remove('active'); scheduleRender(); }
+function clampZoom(){ if(!zw) return; const {sw,sh}=zwSource(); zw.x=clamp(zw.x,0,Math.max(0,PAGE_W-sw)); zw.y=clamp(zw.y,0,Math.max(0,PAGE_H-sh)); }
+function bindZoomCanvas(){
+  const cv=$('#zwCanvas'); if(cv._bound) return; cv._bound=true;
+  cv.addEventListener('pointerdown',zwDown);
+  cv.addEventListener('pointermove',zwMove);
+  cv.addEventListener('pointerup',zwUp);
+  cv.addEventListener('pointercancel',zwUp);
+}
+function zwPt(e){ const r=$('#zwCanvas').getBoundingClientRect(); return { x: zw.x+(e.clientX-r.left)/zw.z, y: zw.y+(e.clientY-r.top)/zw.z }; }
+function zwDown(e){
+  if(!zw||zw.pid!=null) return;
+  zw.pid=e.pointerId; try{ e.target.setPointerCapture(e.pointerId); }catch(_){}
+  const p=zwPt(e);
+  zw.active={ id:uid(), tool:zwTool(), color:color, size:curSize(), points:[{x:p.x,y:p.y,p:e.pressure||0.5}] };
+  invalidateInk(zw.active); drawZoomStrip(); e.preventDefault();
+}
+function zwMove(e){
+  if(!zw||e.pointerId!==zw.pid||!zw.active) return;
+  const evs=(e.getCoalescedEvents&&e.getCoalescedEvents().length)?e.getCoalescedEvents():[e];
+  for(const ev of evs){ const p=zwPt(ev); zw.active.points.push({x:p.x,y:p.y,p:ev.pressure||0.5}); }
+  invalidateInk(zw.active); drawZoomStrip(); e.preventDefault();
+}
+function zwUp(e){
+  if(!zw||e.pointerId!==zw.pid) return;
+  zw.pid=null; const st=zw.active; zw.active=null;
+  if(st && st.points.length){ page.strokes.push(st); pushUndo({t:'add',stroke:st}); markDirty(); }
+  drawZoomStrip(); scheduleRender(); maybeAdvance(st);
+}
+function maybeAdvance(st){
+  if(!zw||!st||!st.points.length) return;
+  const {sw,sh}=zwSource(); let maxx=-1e9; for(const p of st.points) if(p.x>maxx) maxx=p.x;
+  if(maxx > zw.x + sw*0.78){
+    if(zw.x + sw*1.5 > PAGE_W-24) zwNextLine();
+    else { zw.x=Math.min(PAGE_W-sw, zw.x + sw*0.64); drawZoomStrip(); scheduleRender(); }
+  }
+}
+function zwNextLine(){ if(!zw) return; const {sw,sh}=zwSource(); zw.x=30; zw.y=Math.min(Math.max(0,PAGE_H-sh), zw.y+sh*0.82); drawZoomStrip(); scheduleRender(); }
+function zwNudge(d){ if(!zw) return; const {sw}=zwSource(); zw.x=clamp(zw.x+d*sw*0.5,0,Math.max(0,PAGE_W-sw)); drawZoomStrip(); scheduleRender(); }
+function drawZoomStrip(){
+  if(!zw) return;
+  const cv=$('#zwCanvas'); if(!cv.clientWidth) return;
+  const c=cv.getContext('2d'); const dpr=window.devicePixelRatio||1;
+  const cssW=cv.clientWidth, cssH=cv.clientHeight;
+  if(cv.width!==Math.round(cssW*dpr)||cv.height!==Math.round(cssH*dpr)){ cv.width=Math.round(cssW*dpr); cv.height=Math.round(cssH*dpr); }
+  const {sw,sh}=zwSource();
+  c.setTransform(dpr,0,0,dpr,0,0); c.clearRect(0,0,cssW,cssH);
+  c.save(); c.scale(zw.z,zw.z); c.translate(-zw.x,-zw.y);
+  c.beginPath(); c.rect(zw.x,zw.y,sw,sh); c.clip();
+  c.fillStyle=paperFill(page); c.fillRect(zw.x,zw.y,sw,sh);
+  if(!drawPageBg(c,page)) drawTemplate(c,page.template,page.paper);
+  drawImages(c,page);
+  for(const st of page.strokes) drawStroke(c,st);
+  if(zw.active) drawStroke(c,zw.active);
+  for(const t of page.texts){ if(tedit && t===teditText) continue; drawTextObj(c,t); }
+  c.restore();
+}
+function drawZoomWindow(c){
+  if(!zw) return; const {sw,sh}=zwSource();
+  c.save();
+  c.fillStyle='rgba(10,132,255,.06)'; c.fillRect(zw.x,zw.y,sw,sh);
+  c.strokeStyle=cssVar('--accent'); c.lineWidth=2/view.s; c.setLineDash([6/view.s,4/view.s]);
+  c.strokeRect(zw.x,zw.y,sw,sh); c.setLineDash([]);
+  c.restore();
+}
 
 function drawTemplate(c,tpl,paper){
   const dark=document.documentElement.getAttribute('data-theme')==='dark';
