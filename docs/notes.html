@@ -327,6 +327,12 @@
   .gnbar .rtool:active{transform:scale(.94)}
   .rtool svg{width:22px;height:22px;display:block}
   .gnbar .rtool svg{width:23px;height:23px}
+  .gnbar .gnicon svg{width:22px;height:22px;display:block}
+  .gntadd svg{width:20px;height:20px;display:block}
+  .undopill button svg{width:19px;height:19px;display:block}
+  .gnz svg{width:19px;height:19px;display:block}
+  .gnpg .gnz svg{width:21px;height:21px}
+  .gnmore svg{width:16px;height:16px;display:block}
   .gnbar .rtool.on{background:#fff;color:var(--gn-blue);box-shadow:0 2px 8px rgba(0,0,0,.22)}
   .gnbar .rtool.on::after{content:'';position:absolute;left:10px;right:10px;bottom:4px;height:3px;border-radius:2px;background:var(--tool-color,var(--gn-blue))}
   .gnsep{width:1px;height:26px;background:rgba(255,255,255,.25);margin:0 5px;flex:0 0 auto}
@@ -491,12 +497,12 @@
   <div class="gntabs">
     <button class="gnhome" id="backBtn" title="서재"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 10.8L12 4.5l7.6 6.3"/><path d="M6.3 9.7v8a1.9 1.9 0 0 0 1.9 1.9h7.6a1.9 1.9 0 0 0 1.9-1.9v-8"/><path d="M12 16.9c-1.55-1.05-2.35-1.98-2.35-2.95a1.3 1.3 0 0 1 2.35-.78 1.3 1.3 0 0 1 2.35.78c0 .97-.8 1.9-2.35 2.95z" fill="currentColor" stroke="none"/></svg></button>
     <div class="tabstrip" id="tabstrip"></div>
-    <button class="gntadd" id="newTabBtn" title="새 노트">＋</button>
+    <button class="gntadd" id="newTabBtn" title="새 노트" aria-label="새 노트"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5.5v13M5.5 12h13"/></svg></button>
   </div>
 
   <!-- 파란 도구 바 -->
   <div class="gnbar">
-    <button class="gnicon" id="pagesBtn" title="페이지">▦</button>
+    <button class="gnicon" id="pagesBtn" title="페이지" aria-label="페이지 목록"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M9.2 4.5v15"/></svg></button>
     <span class="gnsep"></span>
     <div class="rgroup" id="toolset" style="display:flex">
       <button class="rtool on" data-tool="pen" title="만년필 (1)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 4.2c2-1.6 4.4-2.1 5.4-1.1s.5 3.4-1.1 5.4L9.6 16.6 5 19l2.4-4.6z"/><circle cx="11.9" cy="12.1" r="1.1"/><path d="M11.2 13L7.4 16.8"/></svg></button>
@@ -510,9 +516,9 @@
       <button class="rtool" data-tool="pan" title="이동/확대 (9)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/><path d="M9.5 5.5L12 3l2.5 2.5M9.5 18.5L12 21l2.5-2.5M5.5 9.5L3 12l2.5 2.5M18.5 9.5L21 12l-2.5 2.5"/></svg></button>
     </div>
     <span class="gngrow"></span>
-    <button class="gnicon" id="addPageBtn2" title="페이지 추가">⊕</button>
-    <button class="gnicon" id="exportBtn" title="내보내기">⤴</button>
-    <button class="gnicon" id="menuBtn" title="더보기">⋯</button>
+    <button class="gnicon" id="addPageBtn2" title="페이지 추가" aria-label="페이지 추가"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 4H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5z"/><path d="M13.5 4v5.5H19"/><path d="M12 12.3v5M9.5 14.8h5"/></svg></button>
+    <button class="gnicon" id="exportBtn" title="내보내기" aria-label="내보내기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4.5"/><path d="M8 8l4-4 4 4"/><path d="M5 13v4.5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V13"/></svg></button>
+    <button class="gnicon" id="menuBtn" title="더보기" aria-label="더보기"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg></button>
   </div>
 
   <!-- 보조 바: 실행취소 + 도구 옵션 + 줌 -->
@@ -520,24 +526,24 @@
     <!-- 화면이 좁으면 이 부분만 옆으로 밀림(오른쪽 끝이 흐려지며 더 있다는 표시) -->
     <div class="gnsubwrap">
     <div class="gnsubscroll" id="gnsubscroll">
-      <span class="undopill"><button id="undoBtn" title="실행 취소">↺</button><button id="redoBtn" title="다시 실행">↻</button></span>
+      <span class="undopill"><button id="undoBtn" title="실행 취소" aria-label="실행 취소"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h10.5a4.5 4.5 0 0 1 0 9H8"/><path d="M7.5 5L3.5 9l4 4"/></svg></button><button id="redoBtn" title="다시 실행" aria-label="다시 실행"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 9H9.5a4.5 4.5 0 0 0 0 9H16"/><path d="M16.5 5l4 4-4 4"/></svg></button></span>
       <span class="gnsep2 tool-only"></span>
       <div class="colors" id="colors"></div>
       <span class="gnsep2 tool-only" id="sizeSep"></span>
       <div class="sizes" id="sizes"></div>
       <span class="gngrow"></span>
       <div class="zoomg2">
-        <button class="gnz" id="zoomOut" title="축소">－</button>
-        <button class="gnz zlabel" id="zoomLabel" title="화면 맞춤">100%</button>
-        <button class="gnz" id="zoomIn" title="확대">＋</button>
+        <button class="gnz" id="zoomOut" title="축소" aria-label="축소"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 12h13"/></svg></button>
+        <button class="gnz zlabel" id="zoomLabel" title="화면 맞춤" aria-label="화면 맞춤, 현재 배율">100%</button>
+        <button class="gnz" id="zoomIn" title="확대" aria-label="확대"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5.5v13M5.5 12h13"/></svg></button>
       </div>
     </div>
-    <button class="gnmore" id="gnMore" title="도구 옵션 더 보기" hidden>›</button>
+    <button class="gnmore" id="gnMore" title="도구 옵션 더 보기" aria-label="도구 옵션 더 보기" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6l6 6-6 6"/></svg></button>
     </div>
     <span class="gnsep2"></span>
     <!-- 쪽 이동: 항상 보이는 자리. 숫자 칸을 눌러 번호를 쓰면 그 쪽으로 이동 -->
     <div class="gnpg">
-      <button class="gnz" id="pgPrev" title="이전 쪽">‹</button>
+      <button class="gnz" id="pgPrev" title="이전 쪽" aria-label="이전 쪽"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6l-6 6 6 6"/></svg></button>
       <span class="pgwrap">
         <label class="pgbox" id="pageInd">
           <input id="pageNum" type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="6" value="1" aria-label="쪽 번호 — 번호를 입력하면 그 쪽으로 이동">
@@ -545,7 +551,7 @@
         </label>
         <button class="pggo" id="pgGo" type="button" hidden>이동</button>
       </span>
-      <button class="gnz" id="pgNext" title="다음 쪽">›</button>
+      <button class="gnz" id="pgNext" title="다음 쪽" aria-label="다음 쪽"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6l6 6-6 6"/></svg></button>
     </div>
   </div>
 
@@ -555,7 +561,7 @@
 
   <!-- 페이지 썸네일 패널 -->
   <div id="pages">
-    <div class="ph"><span>페이지</span><button class="tbtn" id="pagesClose" style="width:32px;height:32px">×</button></div>
+    <div class="ph"><span>페이지</span><button class="tbtn" id="pagesClose" style="width:32px;height:32px" title="닫기" aria-label="페이지 목록 닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg></button></div>
     <div class="plist" id="plist"></div>
     <button class="addp" id="addPageBtn">＋ 페이지 추가</button>
   </div>
