@@ -183,6 +183,19 @@
   .swatch.on{transform:scale(1.16);box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
   .colors{display:flex;gap:6px;align-items:center;padding:0 2px;flex:0 0 auto}
   .sizes{display:flex;gap:4px;align-items:center;padding:0 2px;flex:0 0 auto}
+  /* 펜 즐겨찾기(프리셋) — 탭: 적용 / 길게: 저장·삭제 */
+  .penpresets{display:flex;gap:6px;align-items:center;padding:0 2px;flex:0 0 auto}
+  .ppchip{width:30px;height:30px;border-radius:9px;position:relative;display:flex;align-items:center;justify-content:center;
+          background:var(--panel);box-shadow:var(--shadow-sm);flex:0 0 auto;transition:transform .12s}
+  .ppchip:active{transform:scale(.9)}
+  .ppchip.on{box-shadow:0 0 0 2px var(--accent)}
+  .ppchip .ppnib{display:block;border-radius:50%}
+  .ppchip .ppk{position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border-radius:50%;background:var(--panel);
+               display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 1.5px var(--panel)}
+  .ppchip .ppk svg{width:9px;height:9px;display:block}
+  .ppadd{width:30px;height:30px;border-radius:9px;border:1.5px dashed var(--line);color:var(--muted);
+         display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:transparent}
+  .ppadd svg{width:16px;height:16px}
   .sizedot{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
            color:var(--ink)}
   .sizedot.on{background:var(--panel2)}
@@ -527,6 +540,8 @@
     <div class="gnsubwrap">
     <div class="gnsubscroll" id="gnsubscroll">
       <span class="undopill"><button id="undoBtn" title="실행 취소" aria-label="실행 취소"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h10.5a4.5 4.5 0 0 1 0 9H8"/><path d="M7.5 5L3.5 9l4 4"/></svg></button><button id="redoBtn" title="다시 실행" aria-label="다시 실행"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 9H9.5a4.5 4.5 0 0 0 0 9H16"/><path d="M16.5 5l4 4-4 4"/></svg></button></span>
+      <span class="gnsep2 pen-only"></span>
+      <div class="penpresets" id="penpresets"></div>
       <span class="gnsep2 tool-only"></span>
       <div class="colors" id="colors"></div>
       <span class="gnsep2 tool-only" id="sizeSep"></span>
@@ -1353,6 +1368,7 @@ $('#newTabBtn').onclick=openNewNote;
 
 /* ============================ 도구 UI ============================ */
 const COLOR_TOOLS=['pen','ballpen','glow','highlighter','shape'];
+const PEN_TOOLS=['pen','ballpen','glow','highlighter'];   // 펜 프리셋 대상
 const SIZE_TOOLS=['pen','ballpen','glow','highlighter','eraser','shape'];
 function curSize(){ return tool==='highlighter'?hlSize : tool==='eraser'?erSize : tool==='shape'?shapeSize : tool==='ballpen'?ballSize : tool==='glow'?glowSize : penSize; }
 function setCurSize(v){ if(tool==='highlighter')hlSize=v; else if(tool==='eraser')erSize=v; else if(tool==='shape')shapeSize=v; else if(tool==='ballpen')ballSize=v; else if(tool==='glow')glowSize=v; else penSize=v; }
@@ -1366,6 +1382,9 @@ function setTool(t){
   document.querySelectorAll('.tool-only').forEach(s=>s.style.display=(showColor||showSize)?'':'none');
   $('#sizeSep').style.display=(showColor&&showSize)?'':'none';
   $('#sizes').style.display=showSize?'':'none';
+  const showPreset=PEN_TOOLS.includes(t);
+  document.querySelectorAll('.pen-only').forEach(s=>s.style.display=showPreset?'':'none');
+  $('#penpresets').style.display=showPreset?'':'none';
   // 선택된 도구 하단 표시색
   const active=document.querySelector(`#toolset .rtool[data-tool="${t}"]`);
   if(active) active.style.setProperty('--tool-color', showColor?color:'var(--accent)');
@@ -1374,7 +1393,7 @@ function setTool(t){
   if(t!=='lasso'&&t!=='text') clearTextSel();
   if(t!=='text') commitText();
   closeToolPop();
-  buildColorBar(); buildSizeBar();
+  buildColorBar(); buildSizeBar(); buildPresetBar();
   updSubFade();
 }
 // 도구 옵션 줄이 화면보다 길면 오른쪽 끝을 흐리게 — 옆으로 밀면 더 있다는 표시
@@ -1387,6 +1406,62 @@ document.querySelectorAll('#toolset .rtool').forEach(b=>b.onclick=()=>{
   else setTool(b.dataset.tool);
 });
 
+/* ---------- 펜 즐겨찾기(프리셋): 탭=적용 / 길게=저장·삭제 ---------- */
+const PRESET_MAX=6;
+const DEFAULT_PRESETS=[{tool:'pen',color:'#1c2530',size:3.6},{tool:'pen',color:'#ff3b30',size:3.6},{tool:'highlighter',color:'#ffcc00',size:26}];
+function penPresets(){ if(!Array.isArray(db.penPresets)) db.penPresets=DEFAULT_PRESETS.map(x=>({...x})); return db.penPresets; }
+function presetActive(p){ return tool===p.tool && color===p.color && Math.abs(curSize()-p.size)<0.01; }
+function toolGlyph(t){ const src=document.querySelector(`#toolset .rtool[data-tool="${t}"] svg`); return src?src.cloneNode(true):null; }
+function nibPx(p){ const base=p.tool==='highlighter'?p.size*0.5:p.size*1.7; return Math.max(7,Math.min(18,base)); }
+function applyPreset(p){
+  color=p.color; tool=p.tool; setCurSize(p.size);   // tool 먼저 설정해야 setCurSize가 올바른 변수에 저장
+  setTool(p.tool); refreshToolColor(); buildColorBar(); buildPresetBar();
+}
+function buildPresetBar(){
+  const box=$('#penpresets'); if(!box) return; box.innerHTML='';
+  const list=penPresets();
+  list.forEach((p,i)=>{
+    const chip=el('button','ppchip'+(presetActive(p)?' on':'')); chip.title='펜 즐겨찾기 — 탭: 사용 / 길게: 저장·삭제';
+    chip.setAttribute('aria-label',`펜 즐겨찾기 ${i+1}`);
+    const nib=el('span','ppnib'); const d=nibPx(p); nib.style.width=d+'px'; nib.style.height=d+'px';
+    nib.style.background=p.color; if(p.color==='#ffffff') nib.style.boxShadow='inset 0 0 0 1px rgba(0,0,0,.2)';
+    chip.appendChild(nib);
+    const k=el('span','ppk'); const g=toolGlyph(p.tool); if(g){ g.setAttribute('stroke','var(--muted)'); k.appendChild(g);} chip.appendChild(k);
+    attachPresetHold(chip,i);
+    box.appendChild(chip);
+  });
+  if(list.length<PRESET_MAX){
+    const add=el('button','ppadd'); add.title='현재 펜을 즐겨찾기에 추가'; add.setAttribute('aria-label','현재 펜 저장');
+    add.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5.5v13M5.5 12h13"/></svg>';
+    add.onclick=()=>{ if(!PEN_TOOLS.includes(tool)){ toast('펜·형광펜을 고른 뒤 저장하세요'); return; }
+      list.push({tool,color,size:curSize()}); save(); buildPresetBar(); toast('펜을 즐겨찾기에 저장했어요'); };
+    box.appendChild(add);
+  }
+}
+function attachPresetHold(chip,i){
+  let timer=null, held=false;
+  chip.addEventListener('pointerdown',e=>{ e.preventDefault(); held=false; timer=setTimeout(()=>{ held=true; timer=null; if(navigator.vibrate)navigator.vibrate(10); openPresetMenu(i); }, 450); });
+  const cancel=()=>{ if(timer){ clearTimeout(timer); timer=null; } };
+  chip.addEventListener('pointerup',()=>{ if(timer){ clearTimeout(timer); timer=null; if(!held){ const p=penPresets()[i]; if(p) applyPreset(p); } } });
+  chip.addEventListener('pointerleave',cancel); chip.addEventListener('pointercancel',cancel);
+}
+function openPresetMenu(i){
+  const list=penPresets(); const p=list[i]; if(!p) return;
+  $('#menu')?.remove(); $('#backdrop')?.remove();
+  const bd=el('div','backdrop'); bd.id='backdrop'; bd.style.cssText='position:fixed;inset:0;z-index:140;background:rgba(10,15,25,.35)'; document.body.appendChild(bd);
+  const m=el('div','menu'); m.id='menu'; m.style.cssText='position:fixed;left:50%;top:50%;right:auto;transform:translate(-50%,-50%);z-index:150';
+  m.innerHTML=`<div style="padding:10px 14px 8px;font-weight:800;font-size:15px">펜 즐겨찾기 ${i+1}</div><div class="div"></div>
+    <button data-a="apply"><span class="ic">✓</span> 이 펜 사용</button>
+    <button data-a="save"><span class="ic">💾</span> 현재 펜으로 덮어쓰기</button>
+    <div class="div"></div>
+    <button data-a="del" class="danger"><span class="ic">🗑️</span> 삭제</button>`;
+  document.body.appendChild(m);
+  const close=()=>{ m.remove(); bd.remove(); }; bd.onclick=close;
+  m.onclick=e=>{ const a=e.target.closest('button')?.dataset.a; if(!a) return; close();
+    if(a==='apply'){ applyPreset(p); }
+    else if(a==='save'){ if(!PEN_TOOLS.includes(tool)){ toast('펜·형광펜을 고른 뒤 저장하세요'); return; } list[i]={tool,color,size:curSize()}; save(); buildPresetBar(); toast('덮어썼어요'); }
+    else if(a==='del'){ list.splice(i,1); save(); buildPresetBar(); toast('삭제했어요'); } };
+}
 function buildColorBar(){
   const c=$('#colors'); c.innerHTML='';
   COLORS.slice(0,7).forEach(col=>{
