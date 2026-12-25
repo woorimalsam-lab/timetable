@@ -196,6 +196,22 @@
   .ppadd{width:30px;height:30px;border-radius:9px;border:1.5px dashed var(--line);color:var(--muted);
          display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:transparent}
   .ppadd svg{width:16px;height:16px}
+  /* 노트 내 검색 오버레이 */
+  #notesearch{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 16px);transform:translateX(-50%);z-index:60;
+              width:min(560px,calc(100vw - 24px));max-height:70vh;display:flex;flex-direction:column;
+              background:var(--panel);border-radius:16px;box-shadow:var(--shadow);overflow:hidden}
+  #notesearch .nshead{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+  #notesearch .nshead svg{width:20px;height:20px;color:var(--muted);flex:0 0 auto}
+  #notesearch .nshead input{flex:1;border:0;background:transparent;color:var(--ink);font-size:16px;outline:none;font-family:inherit}
+  #notesearch .nshead #nsClose{flex:0 0 auto;color:var(--accent);font-size:15px;font-weight:600;padding:6px 8px;background:none}
+  #notesearch .nsresults{overflow:auto;padding:6px}
+  #notesearch .nscount{font-size:12px;color:var(--muted);padding:6px 10px 4px;font-weight:700}
+  #notesearch .nsrow{display:flex;align-items:baseline;gap:10px;width:100%;text-align:left;padding:10px 10px;border-radius:10px;background:none;color:var(--ink)}
+  #notesearch .nsrow:hover{background:var(--panel2)}
+  #notesearch .nsrow.cur{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+  #notesearch .nspg{flex:0 0 auto;font-weight:800;font-size:13px;color:var(--accent);min-width:42px}
+  #notesearch .nssnip{flex:1;font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #notesearch .nsempty{padding:26px 16px;text-align:center;color:var(--muted);font-size:14px;line-height:1.7}
   .sizedot{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;
            color:var(--ink)}
   .sizedot.on{background:var(--panel2)}
@@ -516,6 +532,8 @@
   <!-- 파란 도구 바 -->
   <div class="gnbar">
     <button class="gnicon" id="pagesBtn" title="페이지" aria-label="페이지 목록"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M9.2 4.5v15"/></svg></button>
+    <button class="gnicon" id="searchBtn" title="노트에서 찾기" aria-label="이 노트에서 찾기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.3"/><path d="M15.8 15.8l4 4"/></svg></button>
+    <button class="gnicon" id="outlineBtn" title="목차·북마크" aria-label="목차와 북마크"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6.5h12M8 12h12M8 17.5h12"/><path d="M4 6.5h.01M4 12h.01M4 17.5h.01"/></svg></button>
     <span class="gnsep"></span>
     <div class="rgroup" id="toolset" style="display:flex">
       <button class="rtool on" data-tool="pen" title="만년필 (1)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 4.2c2-1.6 4.4-2.1 5.4-1.1s.5 3.4-1.1 5.4L9.6 16.6 5 19l2.4-4.6z"/><circle cx="11.9" cy="12.1" r="1.1"/><path d="M11.2 13L7.4 16.8"/></svg></button>
@@ -1365,6 +1383,7 @@ function closeTab(id){
 }
 $('#backBtn').onclick=closeEditor;
 $('#newTabBtn').onclick=openNewNote;
+$('#searchBtn').onclick=openNoteSearch;
 
 /* ============================ 도구 UI ============================ */
 const COLOR_TOOLS=['pen','ballpen','glow','highlighter','shape'];
@@ -1461,6 +1480,59 @@ function openPresetMenu(i){
     if(a==='apply'){ applyPreset(p); }
     else if(a==='save'){ if(!PEN_TOOLS.includes(tool)){ toast('펜·형광펜을 고른 뒤 저장하세요'); return; } list[i]={tool,color,size:curSize()}; save(); buildPresetBar(); toast('덮어썼어요'); }
     else if(a==='del'){ list.splice(i,1); save(); buildPresetBar(); toast('삭제했어요'); } };
+}
+/* ---------- 노트 안에서 찾기 (텍스트·변환된 손글씨·PDF 글자) ---------- */
+let searchFlash=null;
+function pageHaystack(p){ let s=''; for(const t of (p.texts||[])) s+=' '+(t.text||''); if(p.pdfText) s+=' '+p.pdfText; return s; }
+function makeSnippet(hay,q){ const i=hay.toLowerCase().indexOf(q); if(i<0) return '';
+  const a=Math.max(0,i-16), b=Math.min(hay.length,i+q.length+30);
+  return (a>0?'…':'')+hay.slice(a,b).replace(/\s+/g,' ').trim()+(b<hay.length?'…':''); }
+function openNoteSearch(){
+  if(!nb) return;
+  $('#notesearch')?.remove(); $('#nsbd')?.remove();
+  const bd=el('div','backdrop'); bd.id='nsbd'; bd.style.zIndex=58; document.body.appendChild(bd);
+  const box=el('div'); box.id='notesearch';
+  box.innerHTML=`<div class="nshead">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.3"/><path d="M15.8 15.8l4 4"/></svg>
+      <input id="nsInput" type="search" placeholder="이 노트에서 찾기" autocomplete="off" enterkeyhint="search" autocapitalize="off">
+      <button id="nsClose">취소</button></div>
+    <div class="nsresults" id="nsResults"></div>`;
+  document.body.appendChild(box);
+  const close=()=>{ box.remove(); bd.remove(); };
+  bd.onclick=close; box.querySelector('#nsClose').onclick=close;
+  const input=box.querySelector('#nsInput'), results=box.querySelector('#nsResults');
+  const run=()=>{
+    const q=input.value.trim().toLowerCase(); results.innerHTML='';
+    if(!q){ results.innerHTML='<div class="nsempty">단어를 입력하면 이 노트의 모든 쪽에서 찾아요<br><small>텍스트·변환된 손글씨·PDF 글자</small></div>'; return; }
+    let cnt=0;
+    nb.pages.forEach((p,idx)=>{ const hay=pageHaystack(p);
+      if(hay.toLowerCase().includes(q)){ cnt++;
+        const row=el('button','nsrow'+(idx===pi?' cur':''));
+        const snip=makeSnippet(hay,q)||'(이 쪽에서 일치)';
+        row.innerHTML=`<span class="nspg">${idx+1}쪽</span><span class="nssnip">${esc(snip)}</span>`;
+        row.onclick=()=>{ close(); gotoPage(idx); flashSearch(p.id,q); };
+        results.appendChild(row); } });
+    if(!cnt) results.innerHTML=`<div class="nsempty">‘${esc(q)}’ 를 찾지 못했어요</div>`;
+    else results.insertAdjacentHTML('afterbegin',`<div class="nscount">${cnt}개 쪽에서 찾음</div>`);
+  };
+  input.addEventListener('input',run);
+  input.addEventListener('keydown',e=>{ if(e.key==='Enter'){ const f=results.querySelector('.nsrow'); if(f) f.click(); } else if(e.key==='Escape'){ e.preventDefault(); close(); } });
+  run(); setTimeout(()=>input.focus(),60);
+}
+function flashSearch(pageId,q){
+  const now=(typeof performance!=='undefined'?performance.now():Date.now());
+  searchFlash={pageId,q,until:now+2600}; scheduleRender(true);
+  setTimeout(()=>{ if(searchFlash&&searchFlash.pageId===pageId){ searchFlash=null; scheduleRender(true); } },2700);
+}
+function drawSearchFlash(c){
+  if(!searchFlash || !page || page.id!==searchFlash.pageId) return;
+  const now=(typeof performance!=='undefined'?performance.now():Date.now());
+  if(now>searchFlash.until) return;
+  const q=searchFlash.q;
+  c.save(); c.fillStyle='rgba(255,208,54,.5)';
+  for(const t of (page.texts||[])){ if((t.text||'').toLowerCase().includes(q)){ const bb=textBBox(t);
+    c.fillRect(bb.x-4,bb.y-2,(bb.x2-bb.x)+8,(bb.y2-bb.y)+4); } }
+  c.restore();
 }
 function buildColorBar(){
   const c=$('#colors'); c.innerHTML='';
@@ -1756,6 +1828,7 @@ function render(){
   drawSelectionOutline(ctx);
   drawTextSelection(ctx);
   drawImgSelection(ctx);
+  drawSearchFlash(ctx);
   ctx.restore();
   drawLassoPath();
   positionSelbar();
