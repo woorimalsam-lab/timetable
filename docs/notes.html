@@ -189,6 +189,30 @@
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{transition-duration:.001ms!important;animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}
   }
+  /* 수업 녹음 표시줄 */
+  #recbar{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:9px;z-index:34;
+    padding:7px 10px 7px 13px;border-radius:999px;background:rgba(20,20,22,.92);color:#fff;box-shadow:var(--shadow);font-size:14px;font-weight:700}
+  #recbar .rdot{width:11px;height:11px;border-radius:50%;background:#ff3b30;animation:recpulse 1.1s ease-in-out infinite}
+  @keyframes recpulse{0%,100%{opacity:1}50%{opacity:.25}}
+  #recbar #recStop{background:rgba(255,255,255,.16);color:#fff;height:28px;padding:0 11px;border-radius:999px;font-size:13px;font-weight:700}
+  /* 녹음 재생 바 */
+  #playbar{position:absolute;left:10px;right:10px;bottom:10px;display:flex;align-items:center;gap:10px;z-index:31;
+    padding:9px 12px;border-radius:14px;background:var(--panel);box-shadow:var(--shadow)}
+  #playbar button{height:34px;border-radius:10px;background:var(--panel2);color:var(--ink);font-size:14px;font-weight:700;padding:0 10px}
+  #playbar #pbPlay{width:40px;font-size:16px}
+  #playbar .pbt{font-size:12.5px;color:var(--muted);min-width:38px;text-align:center;font-variant-numeric:tabular-nums}
+  #playbar #pbSeek{flex:1;accent-color:var(--accent)}
+  #playbar #pbSeekMode.on{background:var(--accent);color:#fff}
+  @media (max-width:560px){ #playbar #pbSeekMode{font-size:0;padding:0 11px} #playbar #pbSeekMode::before{content:'✎';font-size:15px} }
+  .reclist{display:flex;flex-direction:column;gap:6px;margin-top:4px;max-height:50vh;overflow:auto}
+  .recrow{display:flex;align-items:center;gap:6px}
+  .recrow .recplay{flex:1;display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:12px;background:var(--panel2);color:var(--ink);text-align:left}
+  .recrow .recplay .ic{font-size:15px;color:var(--accent)}
+  .recrow .recmeta{display:flex;flex-direction:column;line-height:1.3}
+  .recrow .recmeta b{font-size:14.5px}
+  .recrow .recmeta span{font-size:12px;color:var(--muted)}
+  .recrow .recdel{width:38px;height:40px;border-radius:10px;color:var(--muted);font-size:15px}
+  .recrow .recdel:hover{background:var(--panel2)}
   /* 애플펜슬 호버 커서 */
   #penhover{position:absolute;left:0;top:0;border-radius:50%;border:1.5px solid var(--accent);
     transform:translate(-50%,-50%);pointer-events:none;display:none;z-index:12;
@@ -716,12 +740,13 @@ function load(){
   return {notebooks:[], theme:null};
 }
 function idbOpen(){ return new Promise((res,rej)=>{
-  const r=indexedDB.open('ssamnote',3);
+  const r=indexedDB.open('ssamnote',4);
   r.onupgradeneeded=()=>{ const d=r.result;
     if(!d.objectStoreNames.contains('kv'))  d.createObjectStore('kv');
     if(!d.objectStoreNames.contains('bgs')) d.createObjectStore('bgs');
     if(!d.objectStoreNames.contains('nbs')) d.createObjectStore('nbs');     // 노트 껍데기(제목·표지·페이지 목록)
-    if(!d.objectStoreNames.contains('pgs')) d.createObjectStore('pgs'); };  // 페이지 내용(획·텍스트) — 페이지 단위 저장
+    if(!d.objectStoreNames.contains('pgs')) d.createObjectStore('pgs');     // 페이지 내용(획·텍스트) — 페이지 단위 저장
+    if(!d.objectStoreNames.contains('recs')) d.createObjectStore('recs'); };// 수업 녹음 오디오(Blob) — 녹음 단위 저장
   r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); r.onblocked=()=>rej(new Error('blocked'));
 });}
 function idbGetAll(st){ return new Promise((res,rej)=>{ const q=idb.transaction(st,'readonly').objectStore(st).getAll(); q.onsuccess=()=>res(q.result||[]); q.onerror=()=>rej(q.error); }); }
@@ -1453,6 +1478,7 @@ function closeEditor(){
   commitSuspended();
   clearImgSel();
   closeZoomWrite();
+  closePlayer(); stopRecording();
   saveNow();
   commitText();
   $('#editor').classList.add('hidden');
@@ -2004,6 +2030,7 @@ function render(){
   drawImgSelection(ctx);
   drawSearchFlash(ctx);
   drawZoomWindow(ctx);
+  drawRecSync(ctx);
   ctx.restore();
   drawLassoPath();
   positionSelbar();
@@ -2055,7 +2082,7 @@ function zwMove(e){
 function zwUp(e){
   if(!zw||e.pointerId!==zw.pid) return;
   zw.pid=null; const st=zw.active; zw.active=null;
-  if(st && st.points.length){ page.strokes.push(st); pushUndo({t:'add',stroke:st}); markDirty(); }
+  if(st && st.points.length){ page.strokes.push(st); stampStroke(st); pushUndo({t:'add',stroke:st}); markDirty(); }
   drawZoomStrip(); scheduleRender(); maybeAdvance(st);
 }
 function maybeAdvance(st){
@@ -2093,6 +2120,128 @@ function drawZoomWindow(c){
   c.strokeStyle=cssVar('--accent'); c.lineWidth=2/view.s; c.setLineDash([6/view.s,4/view.s]);
   c.strokeRect(zw.x,zw.y,sw,sh); c.setLineDash([]);
   c.restore();
+}
+
+/* ============================ 수업 녹음 + 필기 동기화 ============================ */
+// 녹음 중 쓴 획에 '녹음 시작 후 경과(ms)'를 심어두고, 재생할 때 그 획을 눌러 그 시각으로 이동한다.
+let rec=null;        // 녹음 세션 {mr,chunks,start,recId,stream,mime}
+let player=null;     // 재생 세션 {audio,recId,url}
+let inkSeek=false;   // '획 눌러 듣기' 모드
+let _recTick=null;
+function formatT(ms){ ms=Math.max(0,ms|0); const s=Math.floor(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+function stampStroke(st){ if(rec && st){ st.recId=rec.recId; st.at=Math.max(0,Date.now()-rec.start); } }
+async function toggleRecord(){
+  if(rec){ stopRecording(); return; }
+  if(!navigator.mediaDevices||!window.MediaRecorder){ toast('이 기기는 녹음을 지원하지 않아요'); return; }
+  let stream; try{ stream=await navigator.mediaDevices.getUserMedia({audio:true}); }
+  catch(e){ toast('마이크 사용 권한이 필요해요'); return; }
+  let mime=''; for(const m of ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/aac']){ try{ if(MediaRecorder.isTypeSupported(m)){ mime=m; break; } }catch(_){} }
+  let mr; try{ mr=new MediaRecorder(stream, mime?{mimeType:mime}:undefined); }catch(e){ mr=new MediaRecorder(stream); }
+  rec={ mr, chunks:[], start:Date.now(), recId:uid(), noteId:nb.id, mime:mr.mimeType||mime, stream };
+  mr.ondataavailable=e=>{ if(e.data&&e.data.size) rec.chunks.push(e.data); };
+  mr.onstop=finishRecording;
+  try{ mr.start(1000); }catch(e){ try{ mr.start(); }catch(_){ toast('녹음을 시작할 수 없어요'); rec=null; return; } }
+  showRecBar();
+  toast('녹음 시작 — 지금부터의 필기가 소리와 함께 기록돼요');
+}
+function stopRecording(){ try{ if(rec&&rec.mr.state!=='inactive') rec.mr.stop(); }catch(e){ rec=null; hideRecBar(); } }
+async function finishRecording(){
+  const r=rec; rec=null; hideRecBar();
+  try{ r.stream.getTracks().forEach(t=>t.stop()); }catch(_){}
+  const dur=Date.now()-r.start;
+  if(!r.chunks.length){ toast('녹음된 소리가 없어요'); return; }
+  const blob=new Blob(r.chunks,{type:r.mime||'audio/webm'});
+  try{ await idbPut('recs', r.recId, blob); }catch(e){ toast('녹음 저장 실패'); return; }
+  const n=findNbById(r.noteId)||nb; n.recordings=n.recordings||[];
+  n.recordings.push({id:r.recId, created:r.start, dur, mime:blob.type}); dirtyNbs.add(n.id); saveNow();
+  toast('녹음 저장됨 · '+formatT(dur));
+}
+function findNbById(id){ return (db.notebooks||[]).find(n=>n.id===id); }
+function showRecBar(){
+  let b=$('#recbar');
+  if(!b){ b=el('div'); b.id='recbar'; b.innerHTML=`<span class="rdot"></span><span id="recTime">0:00</span><button id="recStop" aria-label="녹음 중지">■ 중지</button>`; stage.appendChild(b); $('#recStop').onclick=stopRecording; }
+  b.style.display='flex'; clearInterval(_recTick);
+  _recTick=setInterval(()=>{ const t=$('#recTime'); if(t&&rec) t.textContent=formatT(Date.now()-rec.start); },500);
+}
+function hideRecBar(){ const b=$('#recbar'); if(b) b.style.display='none'; clearInterval(_recTick); _recTick=null; }
+async function openPlayer(recId){
+  closePlayer();
+  const meta=(nb.recordings||[]).find(r=>r.id===recId); if(!meta){ toast('녹음을 찾을 수 없어요'); return; }
+  let blob; try{ blob=await idbGet('recs',recId); }catch(e){}
+  if(!blob){ toast('녹음 파일을 찾을 수 없어요'); return; }
+  const url=URL.createObjectURL(blob); const audio=new Audio(); audio.src=url; audio.preload='auto';
+  player={ audio, recId, url, dur:meta.dur };
+  buildPlayBar(meta);
+  audio.ontimeupdate=()=>{ updatePlayBar(); scheduleRender(); };
+  audio.onplay=updatePlayBar; audio.onpause=updatePlayBar; audio.onended=updatePlayBar;
+  audio.play().catch(()=>{});
+}
+function closePlayer(){ if(!player) return; try{ player.audio.pause(); }catch(_){} try{ URL.revokeObjectURL(player.url); }catch(_){} player=null; inkSeek=false; $('#playbar')?.remove(); scheduleRender(); }
+function buildPlayBar(meta){
+  $('#playbar')?.remove();
+  const b=el('div'); b.id='playbar';
+  b.innerHTML=`<button id="pbPlay" aria-label="재생/일시정지">⏸</button>
+    <span id="pbCur" class="pbt">0:00</span>
+    <input type="range" id="pbSeek" min="0" max="1000" value="0" aria-label="재생 위치">
+    <span id="pbDur" class="pbt">${formatT(meta.dur)}</span>
+    <button id="pbSeekMode" aria-label="획 눌러 듣기">✎ 획 눌러 듣기</button>
+    <button id="pbClose" aria-label="재생 닫기">✕</button>`;
+  stage.appendChild(b);
+  $('#pbPlay').onclick=togglePlay;
+  $('#pbClose').onclick=closePlayer;
+  $('#pbSeekMode').onclick=()=>{ inkSeek=!inkSeek; $('#pbSeekMode').classList.toggle('on',inkSeek); toast(inkSeek?'이제 획을 누르면 그 때 소리로 이동해요':'획 눌러 듣기 끔'); };
+  const sk=$('#pbSeek'); sk.oninput=()=>{ if(!player) return; const d=player.audio.duration||meta.dur/1000; player.audio.currentTime=d*(sk.value/1000); };
+  updatePlayBar();
+}
+function togglePlay(){ if(!player) return; const a=player.audio; if(a.paused) a.play().catch(()=>{}); else a.pause(); updatePlayBar(); }
+function updatePlayBar(){ if(!player) return; const a=player.audio; const d=a.duration||(player.dur/1000)||1;
+  const pp=$('#pbPlay'); if(pp) pp.textContent=a.paused?'▶':'⏸';
+  const cu=$('#pbCur'); if(cu) cu.textContent=formatT(a.currentTime*1000);
+  const sk=$('#pbSeek'); if(sk && document.activeElement!==sk) sk.value=Math.round((a.currentTime/d)*1000)||0;
+}
+function seekToStrokeAt(sx,sy){
+  if(!player) return; const p=toPage(sx,sy); let best=null,bd=1e9;
+  for(const st of page.strokes){ if(st.recId!==player.recId||st.at==null) continue;
+    const bb=strokeBBox(st); const cx=clamp(p.x,bb.x,bb.x2), cy=clamp(p.y,bb.y,bb.y2);
+    const d=Math.hypot(p.x-cx,p.y-cy); if(d<bd){ bd=d; best=st; } }
+  if(best && bd<44){ player.audio.currentTime=best.at/1000; player.audio.play().catch(()=>{}); toast('그 때로 이동 · '+formatT(best.at)); updatePlayBar(); scheduleRender(); }
+  else toast('이 녹음과 연결된 획이 아니에요');
+}
+function drawRecSync(c){
+  if(!player||!page) return; const t=player.audio.currentTime*1000;
+  let cur=null, any=false;
+  c.save();
+  for(const st of page.strokes){ if(st.recId!==player.recId||st.at==null) continue; any=true;
+    const bb=strokeBBox(st); c.strokeStyle='rgba(10,132,255,.18)'; c.lineWidth=1/view.s;
+    c.strokeRect(bb.x-2,bb.y-2,bb.w+4,bb.h+4);
+    if(st.at<=t+120 && (!cur||st.at>cur.at)) cur=st; }
+  if(cur){ const bb=strokeBBox(cur); c.fillStyle='rgba(10,132,255,.12)'; c.fillRect(bb.x-4,bb.y-4,bb.w+8,bb.h+8);
+    c.strokeStyle=cssVar('--accent'); c.lineWidth=2.5/view.s; c.strokeRect(bb.x-4,bb.y-4,bb.w+8,bb.h+8); }
+  c.restore();
+}
+function openRecordings(){
+  const recs=(nb.recordings||[]).slice().sort((a,b)=>b.created-a.created);
+  popup('수업 녹음', pop=>{
+    if(!recs.length){ pop.insertAdjacentHTML('beforeend',`<p style="color:var(--muted);font-size:14px;margin:4px 0 8px">아직 녹음이 없어요. 메뉴의 ‘수업 녹음 시작’으로 필기와 함께 소리를 기록하세요.</p>`); return; }
+    const list=el('div','reclist');
+    recs.forEach(r=>{
+      const row=el('div','recrow');
+      const d=new Date(r.created); const lbl=`${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+      row.innerHTML=`<button class="recplay" data-id="${r.id}"><span class="ic">▶</span><span class="recmeta"><b>${lbl}</b><span>${formatT(r.dur)}</span></span></button><button class="recdel" data-del="${r.id}" aria-label="삭제">🗑</button>`;
+      list.appendChild(row);
+    });
+    pop.appendChild(list);
+    list.onclick=e=>{ const pl=e.target.closest('.recplay'); const dl=e.target.closest('.recdel');
+      if(pl){ const id=pl.dataset.id; $('#pop')?.remove(); $('#backdrop')?.remove(); openPlayer(id); }
+      else if(dl){ const id=dl.dataset.del; if(confirm('이 녹음을 삭제할까요? (필기는 남아요)')){ deleteRecording(id); $('#pop')?.remove(); $('#backdrop')?.remove(); openRecordings(); } }
+    };
+  });
+}
+function deleteRecording(id){
+  nb.recordings=(nb.recordings||[]).filter(r=>r.id!==id);
+  if(idb) idbDel('recs',id).catch(()=>{});
+  if(player&&player.recId===id) closePlayer();
+  dirtyNbs.add(nb.id); saveNow();
 }
 
 function drawTemplate(c,tpl,paper){
@@ -2537,6 +2686,8 @@ function preemptActive(){
 }
 function onDown(e){
   const l=localXY(e); l.type=e.pointerType;
+  // 녹음 '다시 듣기'(획 눌러 그 때로) 모드: 필기 대신, 누른 획이 쓰인 시각으로 오디오 이동
+  if(inkSeek && player){ seekToStrokeAt(l.x,l.y); return; }
   // 스타일러스 옆 버튼(배럴 버튼)·지우개단이 눌린 채 닿으면 → 도구 팔레트 즉시 표시
   if(e.pointerType==='pen' && penButtonPressed(e)){ openHoldToolMenu(l.x,l.y); return; }
   // 펜이 닿아 있는 동안(획 그리는 중 포함)의 손 터치는 전부 무시 — 손바닥 방어
@@ -2785,6 +2936,7 @@ function onUp(e){
     } else if(active.points.length){ finalizeStroke(active); page.strokes.push(active); pushUndo({t:'add',stroke:active}); committed=active; }
     active=null;
     if(committed){
+      stampStroke(committed);
       if(!appendToStatic(committed)) staticValid=false;   // 캐시에 덧그림(전체 재렌더 X)
       // 펜으로 같은 자리를 톡톡 두 번(더블탭) → 도구 팔레트 (애플펜슬 더블탭 대체)
       if(e.pointerType==='pen' && committed.tool!=='shape' && strokeSpan(committed)*view.s < 9){
@@ -3436,6 +3588,9 @@ $('#menuBtn').onclick=()=>{
     <div class="div"></div>
     <button data-a="photo"><span class="ic">📷</span> 사진 넣기</button>
     <div class="div"></div>
+    <button data-a="record"><span class="ic">${rec?'⏹️':'🎙️'}</span> ${rec?'녹음 중지':'수업 녹음 시작'}${rec?'':''}</button>
+    <button data-a="recordings"><span class="ic">🎧</span> 녹음 다시 듣기${(nb.recordings&&nb.recordings.length)?` <span style="margin-left:auto;color:var(--muted);font-size:12px">${nb.recordings.length}</span>`:''}</button>
+    <div class="div"></div>
     <button data-a="timetable"><span class="ic">📅</span> 시간표 보기</button>
     <div class="div"></div>
     <button data-a="png"><span class="ic">🖼️</span> 이 페이지 PNG 저장</button>
@@ -3452,6 +3607,8 @@ $('#menuBtn').onclick=()=>{
     else if(a==='png') exportPNG();
     else if(a==='pdf') exportPDF();
     else if(a==='photo'){ $('#imgFile').click(); }
+    else if(a==='record'){ toggleRecord(); }
+    else if(a==='recordings'){ openRecordings(); }
     else if(a==='timetable'){ window.ComciTimetable&&window.ComciTimetable.open(); }
     else if(a==='clear'){ if(confirm('이 페이지의 필기를 모두 지울까요?')){ const s=page.strokes.slice(),tx=page.texts.slice(),im=(page.images||[]).slice();
         if(s.length||tx.length||im.length){ clearImgSel(); page.strokes=[]; page.texts=[]; page.images=[]; pushUndo({t:'clearpage',strokes:s,texts:tx,images:im}); scheduleRender(); } } }
