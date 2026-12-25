@@ -186,6 +186,9 @@
           flex:0 0 auto;transition:transform .1s}
   html[data-theme="dark"] .swatch{border-color:rgba(255,255,255,.22)}
   .swatch.on{transform:scale(1.16);box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--accent)}
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{transition-duration:.001ms!important;animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}
+  }
   .csep{width:1px;height:20px;background:var(--line);flex:0 0 auto;margin:0 1px}
   .swatch.custompick{position:relative;overflow:hidden;border-color:transparent;
     background:conic-gradient(from 0deg,#ff3b30,#ff9500,#ffcc00,#34c759,#0a84ff,#5e5ce6,#af52de,#ff2d95,#ff3b30)}
@@ -1454,6 +1457,18 @@ $('#backBtn').onclick=closeEditor;
 $('#newTabBtn').onclick=openNewNote;
 $('#searchBtn').onclick=openNoteSearch;
 $('#outlineBtn').onclick=openOutline;
+/* 접근성: 아이콘 SVG는 보조기기에서 숨기고, 제목만 있는 도구 버튼에 라벨 부여 */
+(function initA11y(){
+  const hideIcons=root=>{ (root.querySelectorAll?root.querySelectorAll('svg'):[]).forEach(s=>s.setAttribute('aria-hidden','true')); if(root.tagName==='svg') root.setAttribute('aria-hidden','true'); };
+  hideIcons(document);
+  document.querySelectorAll('#toolset .rtool[title]').forEach(b=>{
+    if(!b.getAttribute('aria-label')) b.setAttribute('aria-label',(b.title||'').replace(/\s*\(\d+\)\s*$/,''));
+  });
+  const bd=$('#board'); if(bd){ bd.setAttribute('role','img'); bd.setAttribute('aria-label','필기 캔버스'); }
+  // 이후 동적으로 추가되는 아이콘 SVG도 보조기기에서 숨김
+  try{ new MutationObserver(muts=>{ for(const m of muts) for(const n of m.addedNodes) if(n.nodeType===1) hideIcons(n); })
+        .observe(document.body,{childList:true,subtree:true}); }catch(_){}
+})();
 
 /* ============================ 도구 UI ============================ */
 const COLOR_TOOLS=['pen','ballpen','glow','highlighter','shape'];
