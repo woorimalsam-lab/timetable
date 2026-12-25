@@ -189,6 +189,10 @@
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{transition-duration:.001ms!important;animation-duration:.001ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}
   }
+  /* 애플펜슬 호버 커서 */
+  #penhover{position:absolute;left:0;top:0;border-radius:50%;border:1.5px solid var(--accent);
+    transform:translate(-50%,-50%);pointer-events:none;display:none;z-index:12;
+    box-shadow:0 0 0 1px rgba(255,255,255,.55)}
   /* 확대해서 쓰기 스트립 */
   #zoomwrite{position:absolute;left:0;right:0;bottom:0;height:196px;display:none;flex-direction:column;
     background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -8px 24px rgba(0,0,0,.14);z-index:30}
@@ -648,6 +652,7 @@
 
   <div id="stage">
     <canvas id="board"></canvas>
+    <div id="penhover"></div>
     <!-- 확대해서 쓰기(Zoom-Write) 스트립 -->
     <div id="zoomwrite">
       <div class="zwbar">
@@ -2919,6 +2924,25 @@ stage.addEventListener('wheel',e=>{
   }else{ view.tx-=e.deltaX; view.ty-=e.deltaY; clampView(); scheduleRender(); }
 },{passive:false});
 
+/* 애플펜슬 호버 미리보기 — 펜을 종이에 대기 전, 지금 굵기의 원을 띄워 위치·크기를 보여준다(iPad M2 Pencil 등) */
+const HOVER_TOOLS=['pen','ballpen','highlighter','glow','eraser'];
+function hidePenHover(){ const r=$('#penhover'); if(r) r.style.display='none'; }
+function updatePenHover(e){
+  const r=$('#penhover'); if(!r) return;
+  // 펜이 '떠 있는' 상태(버튼 안 눌림)이고, 그리기/지우개 도구이며, 다른 조작이 없을 때만
+  if(e.pointerType!=='pen' || e.buttons!==0 || active || zw || !HOVER_TOOLS.includes(tool)){ hidePenHover(); return; }
+  const l=localXY(e);
+  const sz=Math.max(7,(tool==='eraser'?erSize:curSize())*view.s);
+  r.style.width=r.style.height=sz+'px';
+  r.style.left=l.x+'px'; r.style.top=l.y+'px';
+  r.style.borderColor=(tool==='eraser')?'rgba(130,130,130,.85)':(color||'var(--accent)');
+  r.style.display='block';
+}
+board.addEventListener('pointermove',updatePenHover);
+board.addEventListener('pointerdown',hidePenHover);
+board.addEventListener('pointerleave',hidePenHover);
+board.addEventListener('pointerout',e=>{ if(e.pointerType==='pen') hidePenHover(); });
+
 /* ============================ 올가미 선택 ============================ */
 function drawLassoPath(){
   if(!lasso||lasso.pts.length<2)return;
@@ -3581,6 +3605,7 @@ async function exportBackup(){
   const name=`수연노트_백업_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}.json`;
   const blob=new Blob([JSON.stringify(data)],{type:'application/json'});
   const file=new File([blob],name,{type:'application/json'});
+  db.lastBackup=Date.now(); save();
   if(navigator.canShare && navigator.canShare({files:[file]})){
     try{ await navigator.share({files:[file], title:'수연노트 백업'}); return; }
     catch(e){ if(e && e.name==='AbortError') return; }
@@ -3848,7 +3873,18 @@ initStorage().catch(()=>{}).then(()=>{
   resumeAfterUpdate();                    // 업데이트로 새로고침된 경우 보던 노트·쪽으로 복귀
   if(_recoveredPages) setTimeout(()=>toast(`저장되지 않았던 ${_recoveredPages}쪽을 복구했어요`),600);
   if(location.protocol.startsWith('http')) setTimeout(checkForUpdate,3000);   // 옛 버전으로 켜졌으면 바로잡기
+  maybeBackupReminder();
 });
+// 로컬 전용 저장이라 기기 고장·캐시 삭제 시 유실될 수 있어, 오래 백업하지 않았으면 가볍게 안내
+function maybeBackupReminder(){
+  try{
+    if(!db.notebooks || db.notebooks.length<2) return;      // 노트가 쌓였을 때만
+    const last=db.lastBackup||0, days=(Date.now()-last)/864e5;
+    if(last && days<21) return;
+    if(sessionStorage.getItem('bakRemind')) return; sessionStorage.setItem('bakRemind','1');
+    setTimeout(()=>toastWhenIdle(last? '백업한 지 오래됐어요 — 우상단 ⇅ 로 백업해 두세요' : '노트가 이 기기에만 저장돼요 — 우상단 ⇅ 로 백업해 두세요', 5200), 2200);
+  }catch(e){}
+}
 
 /* ============================ 앱 설치(PWA) — 오프라인 실행 ============================ */
 if('serviceWorker' in navigator && location.protocol.startsWith('http')){
