@@ -2501,7 +2501,7 @@ function drawStroke(c, st){
 }
 const penPath=new WeakMap();
 function inkPathOf(st){ let p=penPath.get(st); if(!p){ p=buildInkPath(st.points,st.size); penPath.set(st,p);} return p; }
-function invalidateInk(st){ penPath.delete(st); }
+function invalidateInk(st){ penPath.delete(st); bboxCache.delete(st); }
 /* 스트로크 외곽선(좌/우 오프셋 + 둥근 끝)을 만들어 채우면 매끄러운 가변폭 획이 됨 */
 function buildInkPath(pts, size){
   const path=new Path2D(), n=pts.length;
@@ -2584,10 +2584,15 @@ function sampleShape(st){
 function pointsOf(st){ return st.tool==='shape' ? sampleShape(st) : st.points; }
 
 /* ============================ 스트로크 경계/충돌 ============================ */
+const bboxCache=new WeakMap();   // 획별 경계상자 캐시(점이 바뀌면 invalidateInk에서 무효화)
 function strokeBBox(st){
+  // 도형은 두 점이 드래그 중 계속 바뀌므로 캐시하지 않음
+  if(st.tool!=='shape'){ const c=bboxCache.get(st); if(c) return c; }
   let a=1e9,b=1e9,cX=-1e9,dY=-1e9;
-  for(const p of pointsOf(st)){ a=Math.min(a,p.x); b=Math.min(b,p.y); cX=Math.max(cX,p.x); dY=Math.max(dY,p.y); }
-  return {x:a,y:b,w:cX-a,h:dY-b,x2:cX,y2:dY};
+  for(const p of pointsOf(st)){ if(p.x<a)a=p.x; if(p.y<b)b=p.y; if(p.x>cX)cX=p.x; if(p.y>dY)dY=p.y; }
+  const bb={x:a,y:b,w:cX-a,h:dY-b,x2:cX,y2:dY};
+  if(st.tool!=='shape') bboxCache.set(st,bb);
+  return bb;
 }
 
 /* ============================ 실행취소 / 다시실행 ============================ */
