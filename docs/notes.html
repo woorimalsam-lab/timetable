@@ -1725,7 +1725,7 @@ function buildColorBar(){
   const c=$('#colors'); c.innerHTML='';
   const base=COLORS.slice(0,7);
   base.forEach(col=>{
-    const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
+    const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=inkColor(col);
     if(col===color) s.classList.add('on');
     s.onclick=()=>setColor(col);
     c.appendChild(s);
@@ -1734,7 +1734,7 @@ function buildColorBar(){
   const rec=(db.recentColors||[]).filter(col=>!base.includes(col)).slice(0,3);
   if(rec.length){ c.appendChild(el('span','csep')); }
   rec.forEach(col=>{
-    const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
+    const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=inkColor(col);
     if(col===color) s.classList.add('on');
     s.onclick=()=>setColor(col);
     c.appendChild(s);
@@ -1788,7 +1788,7 @@ function openToolPop(btn){
   if(COLOR_TOOLS.includes(tool)){
     p.insertAdjacentHTML('beforeend',`<h4>색상</h4>`);
     const grid=el('div','palette');
-    COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')+(col===color?' on':'')); s.style.background=col;
+    COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')+(col===color?' on':'')); s.style.background=inkColor(col);
       s.onclick=()=>{ setColor(col);
         grid.querySelectorAll('.swatch').forEach(x=>x.classList.remove('on')); s.classList.add('on'); };
       grid.appendChild(s); });
@@ -3023,7 +3023,7 @@ function moveSelectionToPage(idx){
 function openSelColorPop(btn){
   $('#selcolpop')?.remove();
   const p=el('div'); p.id='selcolpop';
-  COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
+  COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=inkColor(col);
     s.onclick=()=>{ recolorSelection(col); p.remove(); }; p.appendChild(s); });
   stage.appendChild(p);
   const r=btn.getBoundingClientRect(), sr=stage.getBoundingClientRect();
@@ -3440,7 +3440,7 @@ function openTextColorPop(bar){
   $('#txtcolpop')?.remove();
   const pop=el('div'); pop.id='txtcolpop';
   pop.addEventListener('mousedown', e=>{ if(tedit) e.preventDefault(); });   // 편집 중 포커스 유지
-  COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=col;
+  COLORS.forEach(col=>{ const s=el('div','swatch'+(col==='#ffffff'?' white':'')); s.style.background=inkColor(col);
     s.onclick=()=>{ const before=textSel.map(t=>t.color); textSel.forEach(t=>t.color=col);
       pushUndo({t:'textcolor',texts:textSel.slice(),before,after:textSel.map(t=>t.color)}); pop.remove(); syncTxtbar(); syncEditorFromToolbar(); scheduleRender(); };
     pop.appendChild(s); });
