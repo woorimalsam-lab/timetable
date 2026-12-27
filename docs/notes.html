@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27i';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-27j';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3997,7 +3997,9 @@ const Cloud = (()=>{
       for(const id of pgs){ const own=findPageOwner(id);
         if(!own){ try{ await F.deleteDoc(dPg(id)); }catch(e){} continue; }
         if(own.p.bgId) await uploadBg(own.p.bgId);
-        await F.setDoc(dPg(id), { data:pgJSON(own.p, own.n.id, own.i), updatedAt:times.pg[id]||Date.now() }); }
+        const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
+        await F.setDoc(dPg(id), { data:pgJSON(own.p, own.n.id, own.i), updatedAt:ua }); }
+      saveTimes();
       await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() });
     } finally { busy=false; }
     if(qN.size||qP.size) schedulePush();
@@ -4023,7 +4025,10 @@ const Cloud = (()=>{
       for(const n of db.notebooks){ const rec=rNb.get(n.id); const lt=times.nb[n.id]||0;
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
         for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
-          if(!rp || pt>(rp.updatedAt||0)) qP.add(p.id); } }
+          const localInk=(p.strokes&&p.strokes.length)||(p.texts&&p.texts.length)||(p.images&&p.images.length);
+          let remoteInk=false; if(rp){ try{ const o=JSON.parse(rp.data); remoteInk=!!((o.strokes&&o.strokes.length)||(o.texts&&o.texts.length)||(o.images&&o.images.length)); }catch(e){} }
+          // 재업로드 조건: 원격에 없음 / 로컬이 더 최신 / (로컬엔 필기가 있는데 원격은 비어 있음 → 과거에 빈 채로 올라간 것 자동 복구)
+          if(!rp || pt>(rp.updatedAt||0) || (localInk && !remoteInk)){ if(localInk && !remoteInk) times.pg[p.id]=Date.now(); qP.add(p.id); } } }
       // 안전망: 존재하지 않는 폴더에 묶인 노트는 서재(루트)에서 보이도록
       const fids=new Set((db.folders||[]).map(f=>f.id));
       for(const n of db.notebooks){ if(n.folder && !fids.has(n.folder)) n.folder=null; }
