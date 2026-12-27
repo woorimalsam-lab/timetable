@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27d';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-27e';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3916,7 +3916,8 @@ const Cloud = (()=>{
     const c=cfg(); if(!c) return false;
     const {a,au,f,s}=await load();
     app=a.initializeApp(c); A=au; F=f; S=s;
-    auth=au.getAuth(app); fs=f.getFirestore(app); st=s.getStorage(app);
+    auth=au.getAuth(app); fs=f.getFirestore(app);
+    try{ st=s.getStorage(app); }catch(e){ st=null; }   // Storage 미설정(무료 플랜)이면 배경 동기화만 생략
     try{ await f.enableIndexedDbPersistence(fs); }catch(e){}   // 오프라인 캐시(가능할 때만)
     au.onAuthStateChanged(auth, u=>{ user=u; on=!!u; updateCloudUI(); if(u){ reconcile().catch(()=>{}); listen(); } else if(unsub){ unsub(); unsub=null; } });
     try{ await au.getRedirectResult(auth); }catch(e){}
@@ -3947,14 +3948,14 @@ const Cloud = (()=>{
   function schedulePush(){ clearTimeout(pushT); pushT=setTimeout(()=>push().catch(()=>{}), 1800); }
 
   async function uploadBg(bgId){
-    if(bgUp.has(bgId) || !idb) return;
+    if(bgUp.has(bgId) || !idb || !st) return;
     try{ const bl=await idbGet('bgs',bgId); if(!bl) return;
       await S.uploadBytes(S.ref(st,`users/${user.uid}/bg/${bgId}`), bl);
       bgUp.add(bgId); saveBg();
     }catch(e){}
   }
   async function ensureBgLocal(bgId){
-    if(!bgId || !idb) return;
+    if(!bgId || !idb || !st) return;
     const has=await idbGet('bgs',bgId).catch(()=>null); if(has) return;
     try{ const url=await S.getDownloadURL(S.ref(st,`users/${user.uid}/bg/${bgId}`));
       const bl=await (await fetch(url)).blob(); await idbPut('bgs',bgId,bl);
@@ -4141,7 +4142,7 @@ function openCloudHelp(){
           <li>console.firebase.google.com → <b>프로젝트 만들기</b></li>
           <li><b>Authentication</b> → 로그인 방법 → <b>Google</b> 사용 설정</li>
           <li><b>Firestore Database</b> → 만들기(프로덕션 모드)</li>
-          <li><b>Storage</b> → 시작하기</li>
+          <li><b>Storage</b>(선택) → 결제 등록을 요구하면 건너뛰어도 돼요. 필기·글자는 그대로 동기화되고, PDF 배경 이미지만 기기 간 전송이 안 됩니다.</li>
           <li>승인된 도메인에 이 앱 주소 추가<br>(Authentication → 설정 → 승인된 도메인)</li>
           <li>프로젝트 설정 → 웹 앱 추가(&lt;/&gt;) → <b>firebaseConfig 복사</b> → 앱의 ‘Firebase 설정 넣기’에 붙여넣기</li>
         </ol>
