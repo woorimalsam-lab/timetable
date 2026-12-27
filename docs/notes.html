@@ -347,8 +347,10 @@
              display:flex;align-items:center;justify-content:space-between}
   #pages .plist{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:12px}
   .thumb{border:2px solid transparent;border-radius:8px;overflow:hidden;position:relative;background:#fff;
-         box-shadow:0 2px 8px rgba(0,0,0,.12);cursor:pointer;flex:0 0 auto}
-  .thumb.on{border-color:var(--accent)}
+         box-shadow:0 2px 8px rgba(0,0,0,.12);cursor:pointer;flex:0 0 auto;
+         transition:transform .14s cubic-bezier(.2,.8,.3,1),box-shadow .14s,border-color .14s}
+  .thumb:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(0,0,0,.18)}
+  .thumb.on{border-color:var(--accent);box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 30%,transparent)}
   .thumb canvas{display:block;width:100%}
   .thumb .n{position:absolute;left:6px;bottom:5px;font-size:11px;color:#333;background:rgba(255,255,255,.8);
             border-radius:5px;padding:0 5px;font-weight:600}
@@ -356,7 +358,10 @@
               color:#fff;font-size:13px;display:none;align-items:center;justify-content:center}
   .thumb:hover .del{display:flex}
   #pages .addp{margin:12px;padding:12px;border:2px dashed var(--line);border-radius:10px;color:var(--muted);
-               font-weight:600;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px}
+               font-weight:600;font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px;
+               transition:border-color .14s,color .14s,background .14s}
+  #pages .addp:hover{border-color:var(--accent);color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+  #pages .addp:active{transform:scale(.98)}
 
   /* 손글씨 변환 팝업 */
   #convpop{position:fixed;z-index:55;left:50%;top:50%;transform:translate(-50%,-50%);
