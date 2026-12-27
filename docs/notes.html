@@ -118,6 +118,8 @@
   .cover::after{content:'';position:absolute;inset:0;pointer-events:none;
                 background:linear-gradient(155deg,rgba(255,255,255,.16),rgba(255,255,255,0) 42%)}
   .cover .spine{position:absolute;left:0;top:0;bottom:0;width:8px;background:linear-gradient(90deg,rgba(0,0,0,.2),rgba(0,0,0,.05))}
+  .cover .initial{position:absolute;right:12px;bottom:4px;z-index:1;font-size:66px;font-weight:800;line-height:1;
+    color:rgba(255,255,255,.22);letter-spacing:-2px;pointer-events:none;user-select:none}
   .cover .ct{padding:12px 12px 14px;color:#fff;position:relative;z-index:1}
   .cover .ct .t{font-weight:700;font-size:14px;line-height:1.28;letter-spacing:-.2px;text-shadow:0 1px 3px rgba(0,0,0,.3);
                 display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -1100,7 +1102,7 @@ function noteCard(n){
   if(isPdf){
     card.innerHTML=`
       <div class="cover pdf"><span class="pdfbadge">PDF</span></div>
-      <div class="cap">${esc(n.title)}<small>${n.pages.length}쪽</small></div>`;
+      <div class="cap">${esc(n.title)}<small>${n.pages.length}쪽 · ${dd}</small></div>`;
     const cover=card.querySelector('.cover');
     const cv=el('canvas'); cv.width=300; cv.height=Math.round(300*PAGE_H/PAGE_W);
     cover.insertBefore(cv,cover.firstChild);
@@ -1111,12 +1113,13 @@ function noteCard(n){
       addEventListener('bgloaded',h);
     }
   }else{
+    const initial=esc((n.title||'').trim().charAt(0)||'·');
     card.innerHTML=`
       <div class="cover" style="background:linear-gradient(160deg,${shade(n.cover,18)},${n.cover})">
         <div class="spine"></div>
-        <div class="ct"><div class="t">${esc(n.title)}</div><div class="m">${n.pages.length}쪽 · ${dd}</div></div>
+        <div class="initial" aria-hidden="true">${initial}</div>
       </div>
-      <div class="cap">${esc(n.title)}<small>${n.pages.length}쪽</small></div>`;
+      <div class="cap">${esc(n.title)}<small>${n.pages.length}쪽 · ${dd}</small></div>`;
   }
   if(n.fav){ const st=el('span','favstar'); st.textContent='★'; card.querySelector('.cover').appendChild(st); }
   const more=el('button','more'); more.textContent='⋯'; more.title='노트 메뉴'; card.appendChild(more);
