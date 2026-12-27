@@ -912,6 +912,8 @@ let saveTimer=null;
 const dirtyNbs=new Set();     // 저장할 노트 껍데기 id
 const dirtyPgs=new Set();     // 저장할 페이지 id (변경된 페이지만 직렬화)
 function _writeDB(){
+  // 클라우드: 이번에 변경된 노트/페이지 id를 기록(편집시각) + 업로드 큐에 추가 (설정돼 있을 때만)
+  try{ if(typeof Cloud!=='undefined' && Cloud.cfg && Cloud.cfg() && (dirtyNbs.size||dirtyPgs.size)) Cloud.touch([...dirtyNbs],[...dirtyPgs]); }catch(e){}
   if(!idb){ try{ localStorage.setItem(DB_KEY,JSON.stringify(db,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v)); dirtyNbs.clear(); dirtyPgs.clear(); }catch(e){ toast('저장 공간이 부족합니다'); } return; }
   // 메타(노트 순서·설정)
   const meta=JSON.parse(JSON.stringify({...db, notebooks:undefined, order:db.notebooks.map(n=>n.id)}));
@@ -3855,15 +3857,302 @@ $('#backupBtn').onclick=()=>{
     <div style="padding:10px 14px 4px;font-weight:800;font-size:15px">기기 간 이동 / 백업</div>
     <div style="padding:0 14px 8px;font-size:12px;color:var(--muted);line-height:1.5;max-width:250px">
       아이패드에서 내보낸 파일을 노트북 브라우저(같은 주소)에서 가져오면 필기까지 그대로 옮겨져요.</div>
+    <button data-a="cloud"><span class="ic">☁️</span> 클라우드 동기화 (자동)</button>
     <div class="div"></div>
     <button data-a="ex"><span class="ic">📤</span> 전체 백업 내보내기</button>
     <button data-a="im"><span class="ic">📥</span> 백업 가져오기</button>`;
   document.body.appendChild(m);
   const close=()=>{ m.remove(); bd.remove(); };
   bd.onclick=close;
-  m.onclick=e=>{ const a=e.target.closest('button')?.dataset.a; if(!a) return; close();
+  m.onclick=e=>{ const a=e.target.closest('button')?.dataset.a; if(!a) return;
+    if(a==='cloud'){ close(); openCloudDialog(); return; }
+    close();
     if(a==='ex') exportBackup(); else if(a==='im') $('#bakFile').click(); };
 };
+
+/* ============================ 클라우드 동기화 (Firebase · BYO 설정) ============================
+   - 저장소엔 어떤 프로젝트 정보도 넣지 않는다. 사용자가 자기 Firebase 설정을 한 번 붙여넣으면 그것으로 동기화.
+   - 옵트인: 로그인 전엔 완전 무동작(기존 로컬 저장 그대로).
+   - 비파괴: id 기준 병합, '로컬 편집시각 vs 원격 updatedAt' 최신 우선. 로컬 노트를 자동 삭제하지 않는다.
+   - PDF 배경(blob)은 Storage에, 노트/페이지 본문은 Firestore에. */
+const Cloud = (()=>{
+  const CFG_KEY='ssamnote_fbcfg', T_KEY='ssamnote_ctimes', BG_KEY='ssamnote_bgup';
+  const SDK_VER='10.12.2', SDK_BASE=`https://www.gstatic.com/firebasejs/${SDK_VER}/`;
+  let app=null, auth=null, fs=null, st=null, user=null, A=null, F=null, S=null;
+  let sdk=null, ready=false, on=false, pushT=null, unsub=null, busy=false;
+  const qN=new Set(), qP=new Set();
+  let times=readJSON(T_KEY,{nb:{},pg:{}});       // 로컬 편집시각: {nb:{id:ts}, pg:{id:ts}}
+  let bgUp=new Set(readJSON(BG_KEY,[]));          // Storage에 올린 bgId 집합
+
+  function readJSON(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)); return v==null?d:v; }catch(e){ return d; } }
+  function writeJSON(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+  function saveTimes(){ writeJSON(T_KEY, times); }
+  function saveBg(){ writeJSON(BG_KEY, [...bgUp]); }
+
+  function cfg(){ return readJSON(CFG_KEY,null); }
+  function setCfg(c){ writeJSON(CFG_KEY,c); }
+  function clearCfg(){ localStorage.removeItem(CFG_KEY); }
+  // 원문 붙여넣기 허용: 순수 JSON, 또는 "const firebaseConfig = { apiKey: ... }" JS 스니펫
+  function parseCfg(text){
+    let t=(text||'').trim(); if(!t) return null;
+    const m=t.match(/\{[\s\S]*\}/); if(m) t=m[0];
+    let o=null; try{ o=JSON.parse(t); }catch(e){}
+    if(!o){ try{ o=JSON.parse(t.replace(/([{,]\s*)([A-Za-z0-9_]+)\s*:/g,'$1"$2":').replace(/,(\s*[}\]])/g,'$1').replace(/'/g,'"')); }catch(e){} }
+    if(o && o.apiKey && o.projectId) return o;
+    return null;
+  }
+
+  async function load(){
+    if(sdk) return sdk;
+    const [a,au,f,s]=await Promise.all([
+      import(SDK_BASE+'firebase-app.js'),
+      import(SDK_BASE+'firebase-auth.js'),
+      import(SDK_BASE+'firebase-firestore.js'),
+      import(SDK_BASE+'firebase-storage.js') ]);
+    sdk={a,au,f,s}; return sdk;
+  }
+  async function init(){
+    if(ready) return true;
+    const c=cfg(); if(!c) return false;
+    const {a,au,f,s}=await load();
+    app=a.initializeApp(c); A=au; F=f; S=s;
+    auth=au.getAuth(app); fs=f.getFirestore(app); st=s.getStorage(app);
+    try{ await f.enableIndexedDbPersistence(fs); }catch(e){}   // 오프라인 캐시(가능할 때만)
+    au.onAuthStateChanged(auth, u=>{ user=u; on=!!u; updateCloudUI(); if(u){ reconcile().catch(()=>{}); listen(); } else if(unsub){ unsub(); unsub=null; } });
+    try{ await au.getRedirectResult(auth); }catch(e){}
+    ready=true; return true;
+  }
+  async function signIn(){
+    if(!await init()){ toast('먼저 Firebase 설정을 넣어주세요'); return; }
+    const prov=new A.GoogleAuthProvider();
+    try{ await A.signInWithPopup(auth, prov); }
+    catch(e){ if(e && (e.code==='auth/popup-blocked'||e.code==='auth/cancelled-popup-request'||e.code==='auth/operation-not-supported-in-this-environment')){ await A.signInWithRedirect(auth, prov); } else if(e && e.code!=='auth/popup-closed-by-user'){ toast('로그인 실패: '+(e.code||e.message||'')); } }
+  }
+  async function signOut(){ try{ if(auth) await A.signOut(auth); }catch(e){} on=false; user=null; if(unsub){ unsub(); unsub=null; } updateCloudUI(); }
+
+  const dNb=id=>F.doc(fs,'users',user.uid,'nb',id);
+  const dPg=id=>F.doc(fs,'users',user.uid,'pg',id);
+  const dMeta=()=>F.doc(fs,'users',user.uid,'meta','root');
+  const cNb=()=>F.collection(fs,'users',user.uid,'nb');
+  const cPg=()=>F.collection(fs,'users',user.uid,'pg');
+
+  // 저장(_writeDB)에서 변경된 id를 표시 — 편집시각 기록 + 업로드 큐
+  function touch(nbIds, pgIds){
+    const now=Date.now(); let ch=false;
+    for(const id of nbIds){ times.nb[id]=now; ch=true; if(on) qN.add(id); }
+    for(const id of pgIds){ times.pg[id]=now; ch=true; if(on) qP.add(id); }
+    if(ch) saveTimes();
+    if(on && (qN.size||qP.size)) schedulePush();
+  }
+  function schedulePush(){ clearTimeout(pushT); pushT=setTimeout(()=>push().catch(()=>{}), 1800); }
+
+  async function uploadBg(bgId){
+    if(bgUp.has(bgId) || !idb) return;
+    try{ const bl=await idbGet('bgs',bgId); if(!bl) return;
+      await S.uploadBytes(S.ref(st,`users/${user.uid}/bg/${bgId}`), bl);
+      bgUp.add(bgId); saveBg();
+    }catch(e){}
+  }
+  async function ensureBgLocal(bgId){
+    if(!bgId || !idb) return;
+    const has=await idbGet('bgs',bgId).catch(()=>null); if(has) return;
+    try{ const url=await S.getDownloadURL(S.ref(st,`users/${user.uid}/bg/${bgId}`));
+      const bl=await (await fetch(url)).blob(); await idbPut('bgs',bgId,bl);
+    }catch(e){}
+  }
+
+  async function push(){
+    if(!on || busy) return; busy=true;
+    try{
+      const nbs=[...qN]; qN.clear(); const pgs=[...qP]; qP.clear();
+      for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
+        if(!n){ try{ await F.deleteDoc(dNb(id)); }catch(e){} continue; }
+        await F.setDoc(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
+      for(const id of pgs){ const own=findPageOwner(id);
+        if(!own){ try{ await F.deleteDoc(dPg(id)); }catch(e){} continue; }
+        if(own.p.bgId) await uploadBg(own.p.bgId);
+        await F.setDoc(dPg(id), { data:pgJSON(own.p, own.n.id, own.i), updatedAt:times.pg[id]||Date.now() }); }
+      await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() });
+    } finally { busy=false; }
+    if(qN.size||qP.size) schedulePush();
+  }
+
+  // 사인인/주기적: 양방향 비파괴 병합
+  async function reconcile(){
+    if(!on || busy) return; busy=true; setCloudStatus('동기화 중…');
+    try{
+      const [nbSnap,pgSnap,metaSnap]=await Promise.all([ F.getDocs(cNb()), F.getDocs(cPg()), F.getDoc(dMeta()) ]);
+      const rNb=new Map(), rPg=new Map();
+      nbSnap.forEach(d=>rNb.set(d.id,d.data())); pgSnap.forEach(d=>rPg.set(d.id,d.data()));
+      // 원격 → 로컬 (원격이 더 최신이거나 로컬에 없음)
+      for(const [id,rec] of rNb){ const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
+        if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec); }
+      for(const [id,rec] of rPg){ const lt=times.pg[id]||0; const localP=findPageById(id);
+        if(!localP || (rec.updatedAt||0)>lt) await applyRemotePg(id,rec); }
+      // 로컬 → 원격 (로컬이 더 최신이거나 원격에 없음)
+      for(const n of db.notebooks){ const rec=rNb.get(n.id); const lt=times.nb[n.id]||0;
+        if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
+        for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
+          if(!rp || pt>(rp.updatedAt||0)) qP.add(p.id); } }
+      saveTimes(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
+      if(qN.size||qP.size){ busy=false; await push(); }
+      setCloudStatus(''); updateCloudUI();
+    } catch(e){ setCloudStatus('동기화 오류'); }
+    finally { busy=false; }
+  }
+  function applyRemoteNb(id, rec){
+    let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
+    const idx=db.notebooks.findIndex(x=>x.id===id);
+    const existing=idx>=0?db.notebooks[idx]:null;
+    // 껍데기만 병합: 제목·폴더·페이지 목록(순서). 페이지 본문은 pg 레코드가 책임.
+    if(existing){ existing.title=obj.title; existing.folder=obj.folder; existing.cover=obj.cover;
+      // 페이지 목록 동기화(없는 페이지는 빈 셸로 생성, 순서 반영)
+      const pmap=new Map(existing.pages.map(p=>[p.id,p]));
+      existing.pages=(obj.pages||[]).map(ps=>{ const cur=pmap.get(ps.id);
+        return cur?Object.assign(cur,{template:ps.template,paper:ps.paper,bgId:ps.bgId}):{id:ps.id,template:ps.template,paper:ps.paper,bgId:ps.bgId,strokes:[],texts:[],images:[]}; });
+    } else {
+      obj.pages=(obj.pages||[]).map(ps=>({id:ps.id,template:ps.template,paper:ps.paper,bgId:ps.bgId,strokes:[],texts:[],images:[]}));
+      db.notebooks.push(obj);
+    }
+    times.nb[id]=rec.updatedAt||Date.now();
+  }
+  async function applyRemotePg(id, rec){
+    let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
+    const own=findPageOwner(id);
+    if(own){ Object.assign(own.p,{template:obj.template,paper:obj.paper,bgId:obj.bgId||undefined,
+        strokes:obj.strokes||[],texts:obj.texts||[],images:obj.images||[],pdfText:obj.pdfText||''});
+    } else {
+      // 소유 노트가 아직 없으면 잠시 보류 — 다음 reconcile에서 nb 생성 후 채움
+      const n=db.notebooks.find(x=>x.id===obj.nb);
+      if(n){ const exists=n.pages.find(p=>p.id===id);
+        const np={id, template:obj.template, paper:obj.paper, bgId:obj.bgId||undefined, strokes:obj.strokes||[], texts:obj.texts||[], images:obj.images||[], pdfText:obj.pdfText||''};
+        if(!exists) n.pages.splice(Math.min(obj.i||0,n.pages.length),0,np); }
+    }
+    if(obj.bgId) await ensureBgLocal(obj.bgId);
+    times.pg[id]=rec.updatedAt||Date.now();
+  }
+  // 실시간: 원격 변경 수신 → 해당 레코드만 반영
+  function listen(){
+    if(unsub) return;
+    try{
+      const u1=F.onSnapshot(cPg(), snap=>{ let any=false;
+        snap.docChanges().forEach(async ch=>{ if(busy) return; if(ch.type==='removed') return;
+          const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0)){ await applyRemotePg(id,rec); any=true;
+            if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
+        if(any){ saveTimes(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); }
+      }, ()=>{});
+      const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
+        snap.docChanges().forEach(ch=>{ if(busy||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
+          if((rec.updatedAt||0)>(times.nb[id]||0)){ applyRemoteNb(id,rec); any=true; } });
+        if(any){ saveTimes(); renderLibrary(); }
+      }, ()=>{});
+      unsub=()=>{ u1&&u1(); u2&&u2(); };
+    }catch(e){}
+  }
+
+  function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
+  return { parseCfg, cfg, setCfg, clearCfg, init, signIn, signOut, touch, status, reconcile,
+           _plan:(t,r)=>planReconcile(t,r) };
+
+  // 순수 함수(테스트용): 로컬시각맵 + 원격목록 → 당길/올릴 id 계획
+  function planReconcile(localTimes, remote){
+    const toPull=[], toPush=[];
+    const rmap=new Map(remote.map(x=>[x.id,x.updatedAt||0]));
+    for(const [id,ts] of rmap){ if((localTimes[id]||0) < ts) toPull.push(id); }
+    for(const id in localTimes){ if(!rmap.has(id) || localTimes[id] > rmap.get(id)) toPush.push(id); }
+    return { toPull, toPush };
+  }
+})();
+
+let _cloudStatus='';
+function setCloudStatus(s){ _cloudStatus=s; const el=$('#cloudStat'); if(el) el.textContent=s; }
+function updateCloudUI(){
+  const st=Cloud.status();
+  const dot=$('#cloudDot'); if(dot){ dot.style.background=st.on?'#34c759':(st.configured?'#ff9500':'#8a93a3'); }
+  const sub=$('#cloudSub'); if(sub) sub.textContent=st.on?('동기화 켜짐 · '+(st.email||'')):(st.configured?'설정됨 · 로그인 필요':'설정 안 됨');
+  const bi=$('#cloudBtnIn'), bo=$('#cloudBtnOut'); if(bi) bi.style.display=st.on?'none':''; if(bo) bo.style.display=st.on?'':'none';
+}
+function openCloudDialog(){
+  $('#menu')?.remove(); $('#backdrop')?.remove();
+  const bd=el('div','backdrop'); bd.id='backdrop';
+  bd.style.cssText='position:fixed;inset:0;z-index:140;background:rgba(10,15,25,.4)';
+  document.body.appendChild(bd);
+  const m=el('div','menu'); m.id='menu';
+  m.style.cssText='position:fixed;left:50%;top:50%;right:auto;transform:translate(-50%,-50%);z-index:150;width:min(340px,92vw);max-width:92vw';
+  const st=Cloud.status();
+  m.innerHTML=`
+    <div style="padding:12px 15px 6px;font-weight:800;font-size:16px;display:flex;align-items:center;gap:8px">
+      <span id="cloudDot" style="width:10px;height:10px;border-radius:50%;background:#8a93a3;flex:0 0 auto"></span>클라우드 동기화</div>
+    <div id="cloudSub" style="padding:0 15px 8px;font-size:12px;color:var(--muted)"></div>
+    <div style="padding:2px 15px 10px;font-size:12.5px;color:var(--muted);line-height:1.6">
+      iPad·컴퓨터에서 <b>같은 Google 계정</b>으로 로그인하면 노트가 자동으로 함께 보여요. 처음 한 번만 본인 Firebase 설정이 필요합니다.</div>
+    <div class="div"></div>
+    <div id="cloudStat" style="padding:4px 15px;font-size:12px;color:var(--accent);min-height:0"></div>
+    <button data-c="in" id="cloudBtnIn"><span class="ic">🔑</span> Google로 로그인</button>
+    <button data-c="out" id="cloudBtnOut" style="display:none"><span class="ic">🚪</span> 로그아웃</button>
+    <button data-c="sync"><span class="ic">🔄</span> 지금 동기화</button>
+    <button data-c="cfg"><span class="ic">⚙️</span> Firebase 설정 ${st.configured?'바꾸기':'넣기'}</button>
+    <button data-c="help"><span class="ic">❓</span> 설정 방법 보기</button>`;
+  document.body.appendChild(m);
+  updateCloudUI(); if(_cloudStatus) setCloudStatus(_cloudStatus);
+  const close=()=>{ m.remove(); bd.remove(); };
+  bd.onclick=close;
+  m.onclick=async e=>{ const c=e.target.closest('button')?.dataset.c; if(!c) return;
+    if(c==='in'){ setCloudStatus('로그인 중…'); await Cloud.signIn(); setCloudStatus(''); }
+    else if(c==='out'){ await Cloud.signOut(); }
+    else if(c==='sync'){ if(!Cloud.status().on){ toast('먼저 로그인하세요'); return; } setCloudStatus('동기화 중…'); await Cloud.reconcile(); }
+    else if(c==='cfg'){ close(); openCloudConfig(); }
+    else if(c==='help'){ close(); openCloudHelp(); } };
+}
+function openCloudConfig(){
+  $('#backdrop')?.remove();
+  const bd=el('div','backdrop'); bd.id='backdrop';
+  bd.style.cssText='position:fixed;inset:0;z-index:140;background:rgba(10,15,25,.4)';
+  document.body.appendChild(bd);
+  const m=el('div','menu'); m.id='menu';
+  m.style.cssText='position:fixed;left:50%;top:50%;right:auto;transform:translate(-50%,-50%);z-index:150;width:min(380px,94vw)';
+  m.innerHTML=`
+    <div style="padding:12px 15px 4px;font-weight:800;font-size:16px">Firebase 설정 넣기</div>
+    <div style="padding:0 15px 8px;font-size:12px;color:var(--muted);line-height:1.6">
+      Firebase 콘솔 → 프로젝트 설정 → 내 앱(웹)의 <b>firebaseConfig</b>를 통째로 붙여넣으세요.</div>
+    <textarea id="cloudCfgIn" placeholder='{ "apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..." }'
+      style="margin:0 15px;width:calc(100% - 30px);height:140px;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:12px;background:var(--panel2);color:var(--ink);resize:vertical"></textarea>
+    <div id="cloudCfgErr" style="padding:6px 15px 0;font-size:12px;color:#ff3b30;min-height:0"></div>
+    <div class="div"></div>
+    <button data-x="save"><span class="ic">💾</span> 저장하고 적용</button>
+    <button data-x="cancel"><span class="ic">↩️</span> 취소</button>`;
+  document.body.appendChild(m);
+  const ta=$('#cloudCfgIn'); const cur=Cloud.cfg(); if(cur) ta.value=JSON.stringify(cur,null,2);
+  setTimeout(()=>ta.focus(),60);
+  const close=()=>{ m.remove(); $('#backdrop')?.remove(); };
+  bd.onclick=close;
+  m.onclick=e=>{ const x=e.target.closest('button')?.dataset.x; if(!x) return;
+    if(x==='cancel'){ close(); openCloudDialog(); return; }
+    if(x==='save'){ const o=Cloud.parseCfg(ta.value);
+      if(!o){ $('#cloudCfgErr').textContent='설정을 읽지 못했어요. apiKey·projectId가 포함된 firebaseConfig인지 확인하세요.'; return; }
+      Cloud.setCfg(o); close(); toast('설정 저장됨 — 로그인하면 동기화돼요'); openCloudDialog(); } };
+}
+function openCloudHelp(){
+  popup('클라우드 동기화 설정 방법', pop=>{
+    pop.insertAdjacentHTML('beforeend',`
+      <div style="font-size:13px;line-height:1.75;color:var(--ink);max-width:300px">
+        <b>처음 한 번만</b> 본인 무료 Firebase 프로젝트를 만들면 돼요.<br>
+        <ol style="padding-left:18px;margin:8px 0">
+          <li>console.firebase.google.com → <b>프로젝트 만들기</b></li>
+          <li><b>Authentication</b> → 로그인 방법 → <b>Google</b> 사용 설정</li>
+          <li><b>Firestore Database</b> → 만들기(프로덕션 모드)</li>
+          <li><b>Storage</b> → 시작하기</li>
+          <li>승인된 도메인에 이 앱 주소 추가<br>(Authentication → 설정 → 승인된 도메인)</li>
+          <li>프로젝트 설정 → 웹 앱 추가(&lt;/&gt;) → <b>firebaseConfig 복사</b> → 앱의 ‘Firebase 설정 넣기’에 붙여넣기</li>
+        </ol>
+        보안 규칙은 본인 데이터만 접근하도록 안내대로 넣어주세요.
+      </div>
+      <button class="ghok" id="chOk">알겠어요</button>`);
+    pop.querySelector('#chOk').onclick=()=>{ $('#pop')?.remove(); $('#backdrop')?.remove(); openCloudDialog(); };
+  });
+}
+// 앱 시작 시: 설정이 있으면 조용히 초기화(자동 로그인 복원)
+setTimeout(()=>{ if(Cloud.cfg()) Cloud.init().catch(()=>{}); }, 1200);
 
 function exportPNG(){
   const url=pageToCanvas(page,2).toDataURL('image/png');
