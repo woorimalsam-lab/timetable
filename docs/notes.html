@@ -1903,9 +1903,12 @@ function clampView(){
 
 /* ============================ 렌더링 ============================ */
 // keepStatic=true 면 확정 레이어(캐시)를 재사용(그리는 중엔 전체 재렌더 안 함 → 지연 없음)
-function scheduleRender(keepStatic){ if(!keepStatic) staticValid=false; needsRender=true; }
-function loop(){ maybeLineSnap(); if(needsRender){ needsRender=false; render(); } requestAnimationFrame(loop); }
-requestAnimationFrame(loop);
+let _rafOn=false;
+function kick(){ if(_rafOn) return; _rafOn=true; requestAnimationFrame(loop); }
+function scheduleRender(keepStatic){ if(!keepStatic) staticValid=false; needsRender=true; kick(); }
+// 온디맨드 렌더 루프: 그릴 게 있거나(필기 중) 할 때만 프레임을 돈다 → 유휴 시 아이패드가 쉬어 배터리·발열 개선
+function loop(){ _rafOn=false; maybeLineSnap(); if(needsRender){ needsRender=false; render(); } if(active||needsRender) kick(); }
+kick();
 
 /* 그리다 멈추면 직선화 (GoodNotes식): 획을 그린 채 펜을 0.6초 유지하면
    거의 직선인 획을 반듯한 직선으로 변환. 수평/수직은 5° 이내면 정렬, 그 외엔 기울기 유지.
