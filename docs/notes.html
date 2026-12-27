@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27e';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-27f';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3923,11 +3923,36 @@ const Cloud = (()=>{
     try{ await au.getRedirectResult(auth); }catch(e){}
     ready=true; return true;
   }
-  async function signIn(){
+  const isStandalone=()=> (window.navigator.standalone===true) || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  function authMsg(c){ return ({
+    'auth/invalid-email':'이메일 형식이 올바르지 않아요',
+    'auth/missing-password':'비밀번호를 입력하세요',
+    'auth/weak-password':'비밀번호는 6자 이상이어야 해요',
+    'auth/email-already-in-use':'이미 가입된 이메일이에요 — 로그인하세요',
+    'auth/invalid-credential':'이메일 또는 비밀번호가 맞지 않아요',
+    'auth/wrong-password':'비밀번호가 맞지 않아요',
+    'auth/user-not-found':'가입되지 않은 이메일이에요 — ‘처음이에요’로 가입하세요',
+    'auth/network-request-failed':'네트워크 오류 — 연결을 확인하세요',
+    'auth/operation-not-allowed':'Firebase에서 이메일 로그인을 켜주세요(Authentication→로그인 방법→이메일/비밀번호)'
+  })[c]||''; }
+  async function signIn(){   // Google(비표준 환경은 리다이렉트)
     if(!await init()){ toast('먼저 Firebase 설정을 넣어주세요'); return; }
     const prov=new A.GoogleAuthProvider();
-    try{ await A.signInWithPopup(auth, prov); }
-    catch(e){ if(e && (e.code==='auth/popup-blocked'||e.code==='auth/cancelled-popup-request'||e.code==='auth/operation-not-supported-in-this-environment')){ await A.signInWithRedirect(auth, prov); } else if(e && e.code!=='auth/popup-closed-by-user'){ toast('로그인 실패: '+(e.code||e.message||'')); } }
+    try{
+      if(isStandalone()){ await A.signInWithRedirect(auth, prov); return; }
+      await A.signInWithPopup(auth, prov);
+    }
+    catch(e){ if(e && (e.code==='auth/popup-blocked'||e.code==='auth/cancelled-popup-request'||e.code==='auth/operation-not-supported-in-this-environment')){ try{ await A.signInWithRedirect(auth, prov); }catch(e2){ toast('로그인 실패: '+(e2.code||e2.message||'')); } } else if(e && e.code!=='auth/popup-closed-by-user'){ toast('로그인 실패: '+(e.code||e.message||'')); } }
+  }
+  async function emailAuth(email, pw, isNew){   // 이메일+비밀번호(팝업/리다이렉트 없이 — iOS 홈화면 앱에서도 안정적)
+    if(!await init()){ toast('먼저 Firebase 설정을 넣어주세요'); return false; }
+    email=(email||'').trim();
+    if(!email || !pw){ toast('이메일과 비밀번호를 입력하세요'); return false; }
+    try{
+      if(isNew) await A.createUserWithEmailAndPassword(auth, email, pw);
+      else await A.signInWithEmailAndPassword(auth, email, pw);
+      return true;
+    }catch(e){ const c=e&&e.code||''; toast(authMsg(c)||('로그인 실패: '+c)); return false; }
   }
   async function signOut(){ try{ if(auth) await A.signOut(auth); }catch(e){} on=false; user=null; if(unsub){ unsub(); unsub=null; } updateCloudUI(); }
 
@@ -3995,7 +4020,7 @@ const Cloud = (()=>{
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
         for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
           if(!rp || pt>(rp.updatedAt||0)) qP.add(p.id); } }
-      saveTimes(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
+      saveTimes(); resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
       if(qN.size||qP.size){ busy=false; await push(); }
       setCloudStatus(''); updateCloudUI();
     } catch(e){ setCloudStatus('동기화 오류'); }
@@ -4038,21 +4063,21 @@ const Cloud = (()=>{
     try{
       const u1=F.onSnapshot(cPg(), snap=>{ let any=false;
         snap.docChanges().forEach(async ch=>{ if(busy) return; if(ch.type==='removed') return;
-          const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0)){ await applyRemotePg(id,rec); any=true;
-            if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
+          const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0)){ try{ await applyRemotePg(id,rec); }catch(e){} any=true;
+            resyncOpenEditor(); if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
         if(any){ saveTimes(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); }
       }, ()=>{});
       const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
         snap.docChanges().forEach(ch=>{ if(busy||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
-          if((rec.updatedAt||0)>(times.nb[id]||0)){ applyRemoteNb(id,rec); any=true; } });
-        if(any){ saveTimes(); renderLibrary(); }
+          if((rec.updatedAt||0)>(times.nb[id]||0)){ try{ applyRemoteNb(id,rec); }catch(e){} any=true; } });
+        if(any){ saveTimes(); resyncOpenEditor(); renderLibrary(); }
       }, ()=>{});
       unsub=()=>{ u1&&u1(); u2&&u2(); };
     }catch(e){}
   }
 
   function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
-  return { parseCfg, cfg, setCfg, clearCfg, init, signIn, signOut, touch, status, reconcile,
+  return { parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
            _plan:(t,r)=>planReconcile(t,r) };
 
   // 순수 함수(테스트용): 로컬시각맵 + 원격목록 → 당길/올릴 id 계획
@@ -4065,13 +4090,29 @@ const Cloud = (()=>{
   }
 })();
 
+// 동기화가 열린 노트의 페이지 배열을 바꿨을 때, 현재 쪽/인덱스를 안전하게 다시 맞춘다(크래시 방지)
+function resyncOpenEditor(){
+  try{
+    if(!nb || !Array.isArray(nb.pages) || !nb.pages.length){ return; }
+    let idx = page ? nb.pages.findIndex(p=>p&&p.id===page.id) : -1;
+    if(idx<0) idx = Math.min(Math.max(pi|0,0), nb.pages.length-1);
+    pi=idx; page=nb.pages[pi];
+    if(typeof refreshPageUI==='function') refreshPageUI();
+    if($('#pages')&&$('#pages').classList.contains('open') && typeof buildPageList==='function') buildPageList();
+  }catch(e){}
+}
+// 전역 안전망: 예기치 못한 오류로 화면이 멈추지 않도록(특히 동기화 중) — 조용히 기록만
+addEventListener('error', e=>{ try{ console.warn('[guard]', e.message); }catch(_){} });
+addEventListener('unhandledrejection', e=>{ try{ console.warn('[guard] promise', e.reason&&e.reason.message||e.reason); }catch(_){} });
+
 let _cloudStatus='';
 function setCloudStatus(s){ _cloudStatus=s; const el=$('#cloudStat'); if(el) el.textContent=s; }
 function updateCloudUI(){
   const st=Cloud.status();
   const dot=$('#cloudDot'); if(dot){ dot.style.background=st.on?'#34c759':(st.configured?'#ff9500':'#8a93a3'); }
   const sub=$('#cloudSub'); if(sub) sub.textContent=st.on?('동기화 켜짐 · '+(st.email||'')):(st.configured?'설정됨 · 로그인 필요':'설정 안 됨');
-  const bi=$('#cloudBtnIn'), bo=$('#cloudBtnOut'); if(bi) bi.style.display=st.on?'none':''; if(bo) bo.style.display=st.on?'':'none';
+  const ab=$('#cloudAuthBox'); if(ab) ab.style.display=st.on?'none':'';
+  const bo=$('#cloudBtnOut'); if(bo) bo.style.display=st.on?'':'none';
 }
 function openCloudDialog(){
   $('#menu')?.remove(); $('#backdrop')?.remove();
@@ -4086,10 +4127,20 @@ function openCloudDialog(){
       <span id="cloudDot" style="width:10px;height:10px;border-radius:50%;background:#8a93a3;flex:0 0 auto"></span>클라우드 동기화</div>
     <div id="cloudSub" style="padding:0 15px 8px;font-size:12px;color:var(--muted)"></div>
     <div style="padding:2px 15px 10px;font-size:12.5px;color:var(--muted);line-height:1.6">
-      iPad·컴퓨터에서 <b>같은 Google 계정</b>으로 로그인하면 노트가 자동으로 함께 보여요. 처음 한 번만 본인 Firebase 설정이 필요합니다.</div>
+      iPad·컴퓨터에서 <b>같은 계정</b>으로 로그인하면 노트가 자동으로 함께 보여요. 처음 한 번만 본인 Firebase 설정이 필요합니다.</div>
     <div class="div"></div>
     <div id="cloudStat" style="padding:4px 15px;font-size:12px;color:var(--accent);min-height:0"></div>
-    <button data-c="in" id="cloudBtnIn"><span class="ic">🔑</span> Google로 로그인</button>
+    <div id="cloudAuthBox">
+      <input id="cloudEmail" type="email" inputmode="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="이메일"
+        style="margin:4px 15px 0;width:calc(100% - 30px);box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px;background:var(--panel2);color:var(--ink)">
+      <input id="cloudPw" type="password" autocomplete="current-password" placeholder="비밀번호(6자 이상)"
+        style="margin:7px 15px 2px;width:calc(100% - 30px);box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px;background:var(--panel2);color:var(--ink)">
+      <div style="display:flex;gap:8px;padding:6px 15px 2px">
+        <button data-c="elogin" style="flex:1;justify-content:center;background:var(--accent);color:#fff;border-radius:10px;font-weight:700">로그인</button>
+        <button data-c="esignup" style="flex:1;justify-content:center;border:1px solid var(--line);border-radius:10px">처음이에요(가입)</button>
+      </div>
+      <button data-c="in" id="cloudBtnIn"><span class="ic">🔵</span> 또는 Google로 로그인</button>
+    </div>
     <button data-c="out" id="cloudBtnOut" style="display:none"><span class="ic">🚪</span> 로그아웃</button>
     <button data-c="sync"><span class="ic">🔄</span> 지금 동기화</button>
     <button data-c="cfg"><span class="ic">⚙️</span> Firebase 설정 ${st.configured?'바꾸기':'넣기'}</button>
@@ -4098,8 +4149,11 @@ function openCloudDialog(){
   updateCloudUI(); if(_cloudStatus) setCloudStatus(_cloudStatus);
   const close=()=>{ m.remove(); bd.remove(); };
   bd.onclick=close;
+  const email=()=>$('#cloudEmail')?.value||'', pw=()=>$('#cloudPw')?.value||'';
   m.onclick=async e=>{ const c=e.target.closest('button')?.dataset.c; if(!c) return;
-    if(c==='in'){ setCloudStatus('로그인 중…'); await Cloud.signIn(); setCloudStatus(''); }
+    if(c==='elogin'){ setCloudStatus('로그인 중…'); const ok=await Cloud.emailAuth(email(),pw(),false); setCloudStatus(ok?'':''); }
+    else if(c==='esignup'){ setCloudStatus('가입 중…'); const ok=await Cloud.emailAuth(email(),pw(),true); setCloudStatus(''); }
+    else if(c==='in'){ setCloudStatus('로그인 중…'); await Cloud.signIn(); setCloudStatus(''); }
     else if(c==='out'){ await Cloud.signOut(); }
     else if(c==='sync'){ if(!Cloud.status().on){ toast('먼저 로그인하세요'); return; } setCloudStatus('동기화 중…'); await Cloud.reconcile(); }
     else if(c==='cfg'){ close(); openCloudConfig(); }
@@ -4140,7 +4194,7 @@ function openCloudHelp(){
         <b>처음 한 번만</b> 본인 무료 Firebase 프로젝트를 만들면 돼요.<br>
         <ol style="padding-left:18px;margin:8px 0">
           <li>console.firebase.google.com → <b>프로젝트 만들기</b></li>
-          <li><b>Authentication</b> → 로그인 방법 → <b>Google</b> 사용 설정</li>
+          <li><b>Authentication</b> → 로그인 방법 → <b>이메일/비밀번호</b> 사용 설정(홈화면 앱에서 가장 안정적). 원하면 <b>Google</b>도 추가</li>
           <li><b>Firestore Database</b> → 만들기(프로덕션 모드)</li>
           <li><b>Storage</b>(선택) → 결제 등록을 요구하면 건너뛰어도 돼요. 필기·글자는 그대로 동기화되고, PDF 배경 이미지만 기기 간 전송이 안 됩니다.</li>
           <li>승인된 도메인에 이 앱 주소 추가<br>(Authentication → 설정 → 승인된 도메인)</li>
