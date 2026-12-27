@@ -477,6 +477,11 @@
   .gnz{height:34px;min-width:34px;border-radius:10px;color:var(--ink);font-size:15px;display:flex;align-items:center;justify-content:center;padding:0 6px;transition:background .12s}
   .gnz:hover{background:var(--panel)}
   .gnz:disabled{opacity:.25;cursor:default}
+  /* 눌림 피드백(촉각적 반응) — 동작 줄이기 설정에선 위 media query가 끔 */
+  .gnbar .gnicon,.gnbar .rtool,.gnz,.undopill button{transition:background .12s,transform .09s cubic-bezier(.2,.8,.3,1)}
+  .gnbar .gnicon:active,.gnbar .rtool:active,.gnz:not(:disabled):active,.undopill button:not(:disabled):active{transform:scale(.86)}
+  .rtool:active{transform:scale(.9)}
+  .sizedot:active,.ppchip:active,#playbar button:active,#selbar button:active{transform:scale(.9)}
   .gnz.zlabel{font-weight:700;font-size:13px;color:var(--muted);min-width:52px;font-variant-numeric:tabular-nums}
 
   /* 쪽 번호 칸: "[ 3 ] / 30" — 칸을 눌러 번호를 쓰면 그 쪽으로 이동 */
@@ -733,7 +738,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27a';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-27b';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -1068,7 +1073,7 @@ const view={s:1, tx:0, ty:0};           // 화면 변환 (scale, translate)
 let needsRender=true;
 
 const board=$('#board');
-const ctx=board.getContext('2d');
+const ctx=board.getContext('2d',{desynchronized:true});   // 저지연 캔버스 — 애플펜슬 필기 지연 감소
 const stage=$('#stage');
 
 /* ============================ 테마 ============================ */
