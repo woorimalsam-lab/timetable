@@ -1914,6 +1914,9 @@ function clampView(){
 let _rafOn=false;
 function kick(){ if(_rafOn) return; _rafOn=true; requestAnimationFrame(loop); }
 function scheduleRender(keepStatic){ if(!keepStatic) staticValid=false; needsRender=true; kick(); }
+// 제스처(팬/핀치/트랙패드 줌) 중엔 캐시를 재렌더하지 않고 변환-블릿(가벼움) → 움직임이 멎으면 선명히 다시 그림
+let _crispT=null;
+function gestureRender(){ scheduleRender(true); clearTimeout(_crispT); _crispT=setTimeout(()=>{ scheduleRender(); }, 90); }
 // 온디맨드 렌더 루프: 그릴 게 있거나(필기 중) 할 때만 프레임을 돈다 → 유휴 시 아이패드가 쉬어 배터리·발열 개선
 function loop(){ _rafOn=false; maybeLineSnap(); if(needsRender){ needsRender=false; render(); } if(active||needsRender) kick(); }
 kick();
@@ -1995,6 +1998,7 @@ function fitCanvas(){
 }
 /* ---------- 확정 레이어(오프스크린 캐시) ---------- */
 let staticCanvas=null, staticCtx=null, staticValid=false;
+let bakedTx=0, bakedTy=0, bakedS=1;   // 정적 캐시를 구운 시점의 뷰(팬/줌 중 변환-블릿 기준)
 function ensureStatic(){
   if(!staticCanvas){ staticCanvas=document.createElement('canvas'); staticCtx=staticCanvas.getContext('2d'); }
   if(staticCanvas.width!==board.width || staticCanvas.height!==board.height){
@@ -2016,6 +2020,7 @@ function drawCommitted(dpr,W,H){   // 종이+템플릿+확정 획+텍스트를 �
 }
 function appendToStatic(st){   // 확정된 획 하나를 캐시에 덧그림(O(1) — 전체 재렌더 불필요)
   if(!staticValid || !staticCtx) return false;
+  if(bakedS!==view.s || bakedTx!==view.tx || bakedTy!==view.ty) return false;   // 캐시가 현재 뷰와 어긋나면 전체 재렌더에 맡김
   const dpr=window.devicePixelRatio||1;
   const c=staticCtx; c.save();
   c.setTransform(dpr,0,0,dpr,0,0); c.translate(view.tx,view.ty); c.scale(view.s,view.s);
@@ -2027,10 +2032,17 @@ function render(){
   const dpr=fitCanvas(), W=stage.clientWidth, H=stage.clientHeight;
   if(board.width<2||board.height<2) return;   // 에디터가 닫힌 직후(크기 0) 렌더 방지
   ensureStatic();
-  if(!staticValid){ drawCommitted(dpr,W,H); staticValid=true; }
-  // 캐시를 화면에 붙이고, 그 위에 '현재 그리는 획 + 선택 오버레이'만 그림
+  if(!staticValid){ drawCommitted(dpr,W,H); staticValid=true; bakedTx=view.tx; bakedTy=view.ty; bakedS=view.s; }
+  // 캐시를 화면에 붙임. 팬/줌 중이면(뷰가 구운 시점과 다르면) 다시 그리지 않고 캐시를 '변환만' 해서 붙여 매끄럽게 — 멈추면 crispen이 선명히 재렌더
   ctx.setTransform(1,0,0,1,0,0); ctx.clearRect(0,0,board.width,board.height);
-  ctx.drawImage(staticCanvas,0,0);
+  if(bakedS===view.s && bakedTx===view.tx && bakedTy===view.ty){
+    ctx.drawImage(staticCanvas,0,0);
+  }else{
+    const k=view.s/bakedS;
+    ctx.setTransform(k,0,0,k, dpr*(view.tx-k*bakedTx), dpr*(view.ty-k*bakedTy));
+    ctx.drawImage(staticCanvas,0,0);
+    ctx.setTransform(1,0,0,1,0,0);
+  }
   ctx.setTransform(dpr,0,0,dpr,0,0);
   ctx.save(); ctx.translate(view.tx,view.ty); ctx.scale(view.s,view.s);
   ctx.beginPath(); ctx.rect(0,0,PAGE_W,PAGE_H); ctx.clip();
@@ -3059,9 +3071,9 @@ function navMove(id,l){
     const d=dist(a,b), cx=(a.x+b.x)/2, cy=(a.y+b.y)/2;
     const s=clamp(navPinch.s0*d/navPinch.d, 0.15, 8);
     const wx=(navPinch.cx-navPinch.tx0)/navPinch.s0, wy=(navPinch.cy-navPinch.ty0)/navPinch.s0;
-    view.s=s; view.tx=cx-wx*s; view.ty=cy-wy*s; clampView(); updateZoom(); scheduleRender();
+    view.s=s; view.tx=cx-wx*s; view.ty=cy-wy*s; clampView(); updateZoom(); gestureRender();
   } else if(navPan && navPan.id===id){
-    view.tx+=l.x-navPan.x; view.ty+=l.y-navPan.y; navPan.x=l.x; navPan.y=l.y; clampView(); scheduleRender();
+    view.tx+=l.x-navPan.x; view.ty+=l.y-navPan.y; navPan.x=l.x; navPan.y=l.y; clampView(); gestureRender();
   }
 }
 function navUp(id){
@@ -3088,8 +3100,8 @@ stage.addEventListener('wheel',e=>{
   if(e.ctrlKey || e.metaKey){
     const l=localXY(e); const w=toPage(l.x,l.y);
     view.s=clamp(view.s*(1-e.deltaY*0.0016),0.15,8);
-    view.tx=l.x-w.x*view.s; view.ty=l.y-w.y*view.s; clampView(); updateZoom(); scheduleRender();
-  }else{ view.tx-=e.deltaX; view.ty-=e.deltaY; clampView(); scheduleRender(); }
+    view.tx=l.x-w.x*view.s; view.ty=l.y-w.y*view.s; clampView(); updateZoom(); gestureRender();
+  }else{ view.tx-=e.deltaX; view.ty-=e.deltaY; clampView(); gestureRender(); }
 },{passive:false});
 
 /* 애플펜슬 호버 미리보기 — 펜을 종이에 대기 전, 지금 굵기의 원을 띄워 위치·크기를 보여준다(iPad M2 Pencil 등) */
