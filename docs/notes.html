@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27j';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-27k';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3874,7 +3874,7 @@ $('#backupBtn').onclick=()=>{
    - 저장소엔 어떤 프로젝트 정보도 넣지 않는다. 사용자가 자기 Firebase 설정을 한 번 붙여넣으면 그것으로 동기화.
    - 옵트인: 로그인 전엔 완전 무동작(기존 로컬 저장 그대로).
    - 비파괴: id 기준 병합, '로컬 편집시각 vs 원격 updatedAt' 최신 우선. 로컬 노트를 자동 삭제하지 않는다.
-   - PDF 배경(blob)은 Storage에, 노트/페이지 본문은 Firestore에. */
+   - 노트/페이지 본문과 PDF 배경 이미지(base64 청크) 모두 Firestore에 저장 → Storage(결제) 불필요. */
 const Cloud = (()=>{
   const CFG_KEY='ssamnote_fbcfg', T_KEY='ssamnote_ctimes', BG_KEY='ssamnote_bgup';
   const SDK_VER='10.12.2', SDK_BASE=`https://www.gstatic.com/firebasejs/${SDK_VER}/`;
@@ -3882,7 +3882,9 @@ const Cloud = (()=>{
   let sdk=null, ready=false, on=false, pushT=null, unsub=null, busy=false;
   const qN=new Set(), qP=new Set();
   let times=readJSON(T_KEY,{nb:{},pg:{}});       // 로컬 편집시각: {nb:{id:ts}, pg:{id:ts}}
-  let bgUp=new Set(readJSON(BG_KEY,[]));          // Storage에 올린 bgId 집합
+  let bgUp=new Set(readJSON(BG_KEY,[]));          // 업로드 완료한 bgId 집합
+  const BGCHUNK=700000;                           // 배경 base64 청크 크기(Firestore 1MB 문서 한도 회피)
+  const bgDlQ=[], bgUpQ=[]; let bgDlRun=false, bgUpRun=false;   // 배경 다운로드/업로드 큐(본문 동기화를 막지 않게 백그라운드 처리)
 
   function readJSON(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)); return v==null?d:v; }catch(e){ return d; } }
   function writeJSON(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
@@ -3972,20 +3974,41 @@ const Cloud = (()=>{
   }
   function schedulePush(){ clearTimeout(pushT); pushT=setTimeout(()=>push().catch(()=>{}), 1800); }
 
+  // PDF 배경 이미지를 Firestore에 base64 청크로 저장 — Storage(결제 Blaze) 없이도 기기 간 전송
   async function uploadBg(bgId){
-    if(bgUp.has(bgId) || !idb || !st) return;
-    try{ const bl=await idbGet('bgs',bgId); if(!bl) return;
-      await S.uploadBytes(S.ref(st,`users/${user.uid}/bg/${bgId}`), bl);
+    if(bgUp.has(bgId) || !idb || !on) return;
+    try{
+      const bl=await idbGet('bgs',bgId); if(!bl) return;
+      const durl=await blobToDataURL(bl); const ci=durl.indexOf(','); if(ci<0) return;
+      const type=(durl.slice(5,ci).split(';')[0])||'image/jpeg'; const b64=durl.slice(ci+1);
+      const n=Math.max(1, Math.ceil(b64.length/BGCHUNK));
+      for(let i=0;i<n;i++){ await F.setDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i), { d:b64.slice(i*BGCHUNK,(i+1)*BGCHUNK) }); }
+      await F.setDoc(F.doc(fs,'users',user.uid,'bg',bgId), { type, n, updatedAt:Date.now() });
       bgUp.add(bgId); saveBg();
     }catch(e){}
   }
   async function ensureBgLocal(bgId){
-    if(!bgId || !idb || !st) return;
-    const has=await idbGet('bgs',bgId).catch(()=>null); if(has) return;
-    try{ const url=await S.getDownloadURL(S.ref(st,`users/${user.uid}/bg/${bgId}`));
-      const bl=await (await fetch(url)).blob(); await idbPut('bgs',bgId,bl);
+    if(!bgId || !idb || !on) return;
+    const has=await idbGet('bgs',bgId).catch(()=>null); if(has){ bgUp.add(bgId); return; }
+    try{
+      const meta=await F.getDoc(F.doc(fs,'users',user.uid,'bg',bgId));
+      if(!(meta && meta.exists && meta.exists())) return;
+      const md=meta.data()||{}; const n=md.n||1, type=md.type||'image/jpeg'; let b64='';
+      for(let i=0;i<n;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i)); if(!(c && c.exists && c.exists())) return; b64+=((c.data()||{}).d||''); }
+      const bl=await (await fetch('data:'+type+';base64,'+b64)).blob();
+      await idbPut('bgs',bgId,bl); bgUp.add(bgId);
+      // 이미 그려진(빈) 배경 캐시를 비우고 다시 그림 — 에디터/썸네일/서재 표지 갱신
+      try{ bgImgs.delete(bgId); staticValid=false; scheduleRender(); }catch(_){}
+      try{ dispatchEvent(new CustomEvent('bgloaded',{detail:bgId})); }catch(_){}
     }catch(e){}
   }
+  function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0) bgDlQ.push(bgId); runBgDl(); }
+  async function runBgDl(){ if(bgDlRun) return; bgDlRun=true;
+    try{ while(bgDlQ.length && on){ await ensureBgLocal(bgDlQ.shift()); } } finally { bgDlRun=false; } }
+  function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0) bgUpQ.push(bgId); runBgUp(); }
+  async function runBgUp(){ if(bgUpRun) return; bgUpRun=true;
+    try{ while(bgUpQ.length && on){ await uploadBg(bgUpQ.shift()); } } finally { bgUpRun=false; } }
+  function syncBgs(){ for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ queueBgUp(p.bgId); queueBgDl(p.bgId); } } }
 
   async function push(){
     if(!on || busy) return; busy=true;
@@ -3996,7 +4019,7 @@ const Cloud = (()=>{
         await F.setDoc(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
       for(const id of pgs){ const own=findPageOwner(id);
         if(!own){ try{ await F.deleteDoc(dPg(id)); }catch(e){} continue; }
-        if(own.p.bgId) await uploadBg(own.p.bgId);
+        if(own.p.bgId) queueBgUp(own.p.bgId);
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
         await F.setDoc(dPg(id), { data:pgJSON(own.p, own.n.id, own.i), updatedAt:ua }); }
       saveTimes();
@@ -4032,7 +4055,8 @@ const Cloud = (()=>{
       // 안전망: 존재하지 않는 폴더에 묶인 노트는 서재(루트)에서 보이도록
       const fids=new Set((db.folders||[]).map(f=>f.id));
       for(const n of db.notebooks){ if(n.folder && !fids.has(n.folder)) n.folder=null; }
-      saveTimes(); resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
+      saveTimes(); syncBgs();   // 이미 동기화된 페이지의 PDF 배경도 빠진 것만 올리고/내려받음(백그라운드)
+      resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
       if(qN.size||qP.size){ busy=false; await push(); }
       setCloudStatus(`동기화됨 · 원격 ${rNb.size} / 내 ${db.notebooks.length}권`); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
@@ -4066,7 +4090,7 @@ const Cloud = (()=>{
         const np={id, template:obj.template, paper:obj.paper, bgId:obj.bgId||undefined, strokes:obj.strokes||[], texts:obj.texts||[], images:obj.images||[], pdfText:obj.pdfText||''};
         if(!exists) n.pages.splice(Math.min(obj.i||0,n.pages.length),0,np); }
     }
-    if(obj.bgId) await ensureBgLocal(obj.bgId);
+    if(obj.bgId) queueBgDl(obj.bgId);
     times.pg[id]=rec.updatedAt||Date.now();
   }
   // 실시간: 원격 변경 수신 → 해당 레코드만 반영
@@ -4208,7 +4232,7 @@ function openCloudHelp(){
           <li>console.firebase.google.com → <b>프로젝트 만들기</b></li>
           <li><b>Authentication</b> → 로그인 방법 → <b>이메일/비밀번호</b> 사용 설정(홈화면 앱에서 가장 안정적). 원하면 <b>Google</b>도 추가</li>
           <li><b>Firestore Database</b> → 만들기(프로덕션 모드)</li>
-          <li><b>Storage</b>(선택) → 결제 등록을 요구하면 건너뛰어도 돼요. 필기·글자는 그대로 동기화되고, PDF 배경 이미지만 기기 간 전송이 안 됩니다.</li>
+          <li><b>Storage는 필요 없어요</b> — 필기·글자는 물론 <b>PDF 배경 이미지까지</b> Firestore에 저장되어 결제(Blaze) 없이 모두 동기화됩니다.</li>
           <li>승인된 도메인에 이 앱 주소 추가<br>(Authentication → 설정 → 승인된 도메인)</li>
           <li>프로젝트 설정 → 웹 앱 추가(&lt;/&gt;) → <b>firebaseConfig 복사</b> → 앱의 ‘Firebase 설정 넣기’에 붙여넣기</li>
         </ol>
