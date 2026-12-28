@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-27k';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28a';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4010,6 +4010,27 @@ const Cloud = (()=>{
     try{ while(bgUpQ.length && on){ await uploadBg(bgUpQ.shift()); } } finally { bgUpRun=false; } }
   function syncBgs(){ for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ queueBgUp(p.bgId); queueBgDl(p.bgId); } } }
 
+  // 페이지 본문도 1MB를 넘으면(획이 매우 많은 경우) 청크로 저장 — Firestore 문서 한도(invalid-argument) 회피
+  async function writePg(id, json, ua){
+    if(json.length <= 900000){
+      await F.setDoc(dPg(id), { data:json, updatedAt:ua });
+    } else {
+      const n=Math.ceil(json.length/BGCHUNK);
+      for(let i=0;i<n;i++){ await F.setDoc(F.doc(fs,'users',user.uid,'pgc',id+'_'+i), { d:json.slice(i*BGCHUNK,(i+1)*BGCHUNK) }); }
+      await F.setDoc(dPg(id), { chunks:n, updatedAt:ua });
+    }
+  }
+  async function readPgData(id, rec){
+    if(rec && rec.data!=null) return rec.data;
+    if(rec && rec.chunks){ let s=''; for(let i=0;i<rec.chunks;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'pgc',id+'_'+i)); if(!(c && c.exists && c.exists())) return null; s+=((c.data()||{}).d||''); } return s; }
+    return null;
+  }
+  function remoteHasInk(rp){   // 원격 페이지 레코드에 내용이 있는지(청크 저장이면 내용 있음으로 간주)
+    if(!rp) return false;
+    if(rp.chunks) return true;
+    try{ const o=JSON.parse(rp.data); return !!((o.strokes&&o.strokes.length)||(o.texts&&o.texts.length)||(o.images&&o.images.length)); }catch(e){ return false; }
+  }
+
   async function push(){
     if(!on || busy) return; busy=true;
     try{
@@ -4017,12 +4038,15 @@ const Cloud = (()=>{
       for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
         if(!n){ try{ await F.deleteDoc(dNb(id)); }catch(e){} continue; }
         await F.setDoc(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
+      let pgFail=0;
       for(const id of pgs){ const own=findPageOwner(id);
         if(!own){ try{ await F.deleteDoc(dPg(id)); }catch(e){} continue; }
         if(own.p.bgId) queueBgUp(own.p.bgId);
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
-        await F.setDoc(dPg(id), { data:pgJSON(own.p, own.n.id, own.i), updatedAt:ua }); }
+        try{ await writePg(id, pgJSON(own.p, own.n.id, own.i), ua); }   // 한 페이지 실패가 전체 동기화를 멈추지 않도록
+        catch(e){ pgFail++; qP.add(id); } }
       saveTimes();
+      if(pgFail) try{ toast(pgFail+'개 페이지 업로드 실패 — 다시 시도할게요', 4000); }catch(_){}
       await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() });
     } finally { busy=false; }
     if(qN.size||qP.size) schedulePush();
@@ -4049,7 +4073,7 @@ const Cloud = (()=>{
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
         for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
           const localInk=(p.strokes&&p.strokes.length)||(p.texts&&p.texts.length)||(p.images&&p.images.length);
-          let remoteInk=false; if(rp){ try{ const o=JSON.parse(rp.data); remoteInk=!!((o.strokes&&o.strokes.length)||(o.texts&&o.texts.length)||(o.images&&o.images.length)); }catch(e){} }
+          const remoteInk=remoteHasInk(rp);
           // 재업로드 조건: 원격에 없음 / 로컬이 더 최신 / (로컬엔 필기가 있는데 원격은 비어 있음 → 과거에 빈 채로 올라간 것 자동 복구)
           if(!rp || pt>(rp.updatedAt||0) || (localInk && !remoteInk)){ if(localInk && !remoteInk) times.pg[p.id]=Date.now(); qP.add(p.id); } } }
       // 안전망: 존재하지 않는 폴더에 묶인 노트는 서재(루트)에서 보이도록
@@ -4079,7 +4103,8 @@ const Cloud = (()=>{
     times.nb[id]=rec.updatedAt||Date.now();
   }
   async function applyRemotePg(id, rec){
-    let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
+    const raw=await readPgData(id, rec); if(raw==null) return;
+    let obj=null; try{ obj=JSON.parse(raw); }catch(e){ return; }
     const own=findPageOwner(id);
     if(own){ Object.assign(own.p,{template:obj.template,paper:obj.paper,bgId:obj.bgId||undefined,
         strokes:obj.strokes||[],texts:obj.texts||[],images:obj.images||[],pdfText:obj.pdfText||''});
