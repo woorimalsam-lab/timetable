@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28d';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28e';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4078,8 +4078,10 @@ const Cloud = (()=>{
       // 원격 → 로컬 (원격이 더 최신이거나 로컬에 없음)
       for(const [id,rec] of rNb){ const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
         if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec); }
+      let pulled=0; const pn=rPg.size;
       for(const [id,rec] of rPg){ const lt=times.pg[id]||0; const localP=findPageById(id);
-        if(!localP || (rec.updatedAt||0)>lt) await applyRemotePg(id,rec); }
+        if(!localP || (rec.updatedAt||0)>lt) await applyRemotePg(id,rec);
+        if(++pulled%25===0){ setCloudStatus(`동기화 중… 받는 중 ${pulled}/${pn}쪽`); await new Promise(r=>setTimeout(r)); } }   // 주기적으로 화면 갱신(멈춤처럼 보이지 않게)
       // 로컬 → 원격 (로컬이 더 최신이거나 원격에 없음)
       for(const n of db.notebooks){ const rec=rNb.get(n.id); const lt=times.nb[n.id]||0;
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
