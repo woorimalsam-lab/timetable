@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28f';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28g';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4044,19 +4044,21 @@ const Cloud = (()=>{
           if(!n){ b.delete(dNb(id)); } else { b.set(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
           if(++c>=400){ try{ await b.commit(); }catch(e){} b=F.writeBatch(fs); c=0; } }
         if(c) try{ await b.commit(); }catch(e){} }
-      // 페이지 본문: 작은 쪽은 일괄(batch)로 왕복 횟수를 크게 줄이고, 1MB 넘는 큰 쪽만 청크로 개별 기록
-      let pgFail=0, b=F.writeBatch(fs), c=0, batchIds=[];
-      async function flush(){ if(!c) return; const ids=batchIds; try{ await b.commit(); }catch(e){ for(const x of ids){ pgFail++; qP.add(x); } } b=F.writeBatch(fs); c=0; batchIds=[]; }
+      // 페이지 본문: 작은 쪽은 일괄(batch)로 묶되, 한 묶음이 너무 커지지 않게 100개/4MB 기준으로 나눠 보냄(요청 한도/멈춤 방지)
+      let pgFail=0, b=F.writeBatch(fs), c=0, bytes=0, batchIds=[];
+      async function flush(){ if(!c) return; const ids=batchIds; try{ await b.commit(); }catch(e){ for(const x of ids){ pgFail++; qP.add(x); } } b=F.writeBatch(fs); c=0; bytes=0; batchIds=[]; }
+      async function tick(){ if(syncing){ setCloudStatus(`올리는 중… ${done}/${total}쪽`); await new Promise(r=>setTimeout(r)); } }   // 화면 갱신(멈춤처럼 보이지 않게)
       for(const id of pgs){ const own=findPageOwner(id);
-        if(!own){ b.delete(dPg(id)); batchIds.push(id); if(++c>=400) await flush(); continue; }
+        if(!own){ b.delete(dPg(id)); batchIds.push(id); c++; done++; if(c>=100) await flush(); if(done%25===0) await tick(); continue; }
         if(own.p.bgId) queueBgUp(own.p.bgId);
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
         const json=pgJSON(own.p, own.n.id, own.i);
-        if(json.length<=900000){ b.set(dPg(id), { data:json, updatedAt:ua }); batchIds.push(id); if(++c>=400) await flush(); }
-        else { await flush(); try{ await writePg(id, json, ua); }catch(e){ pgFail++; qP.add(id); } }   // 큰 쪽은 개별 청크 기록
-        done++; if(syncing && (done%20===0 || done===total)) setCloudStatus(`올리는 중… ${done}/${total}쪽`);
+        if(json.length<=900000){ b.set(dPg(id), { data:json, updatedAt:ua }); batchIds.push(id); c++; bytes+=json.length; done++;
+          if(c>=100 || bytes>=4000000) await flush(); }
+        else { await flush(); try{ await writePg(id, json, ua); }catch(e){ pgFail++; qP.add(id); } done++; }   // 큰 쪽은 개별 청크 기록
+        if(done%25===0 || done===total) await tick();
       }
-      await flush();
+      await flush(); await tick();
       saveTimes();
       if(pgFail) try{ toast(pgFail+'개 페이지 업로드 실패 — 다시 시도할게요', 4000); }catch(_){}
       try{ await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() }); }catch(e){}
