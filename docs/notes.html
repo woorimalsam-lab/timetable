@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-29a';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-29b';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -859,7 +859,7 @@ async function initStorage(){
       let recovered=0;
       for(const n of list){
         const recs=byNb.get(n.id)||[]; const have=new Set(n.pages.map(p=>p.id));
-        const miss=recs.filter(r=>!have.has(r.id)).sort((a,b)=>(a.c.i||0)-(b.c.i||0));
+        const miss=recs.filter(r=>!have.has(r.id) && !(n.del&&n.del[r.id])).sort((a,b)=>(a.c.i||0)-(b.c.i||0));
         for(const r of miss){
           const p={id:r.id, template:r.c.template||'lined', paper:r.c.paper||'cream',
                    strokes:r.c.strokes||[], texts:r.c.texts||[], images:r.c.images||[]};
@@ -1401,7 +1401,7 @@ function bookMenu(n){
 /* 노트 복제 — 필기·텍스트·PDF 배경(Blob)까지 새 id로 복사 */
 async function duplicateNotebook(n){
   const copy=JSON.parse(JSON.stringify(n,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v));
-  copy.id=uid(); copy.title=n.title+' (복사본)'; copy.created=Date.now(); copy.updated=Date.now();
+  delete copy.del; copy.id=uid(); copy.title=n.title+' (복사본)'; copy.created=Date.now(); copy.updated=Date.now();
   for(const p of copy.pages){
     const oldBg=p.bgId; p.id=uid(); delete p.bgId;
     if(oldBg&&idb){ try{ const bl=await idbGet('bgs',oldBg); if(bl){ await idbPut('bgs',p.id,bl); p.bgId=p.id; } }catch(e){} }
@@ -3610,11 +3610,15 @@ function delPage(k){
   if(nb.pages.length<=1){ toast('마지막 페이지는 삭제할 수 없어요'); return; }
   if(!confirm(`${k+1}쪽을 삭제할까요?`)) return;
   const rp=nb.pages[k];
+  // '지운 쪽' 표시(n.del: 쪽 id → 지운 시각) — 노트 목록과 함께 저장·동기화되어, 서버나 다른 기기에 남은 내용이 되살아나지 않게 함
+  (nb.del=nb.del||{})[rp.id]=Math.max(Date.now(), Cloud.lastEdit(rp.id)+1); stubPgs.delete(rp.id);
   dirtyPgs.delete(rp.id); journalDone('pgs',rp.id);   // 저널에 남아 되살아나지 않도록
   if(idb){ if(rp.bgId) idbDel('bgs',rp.bgId).catch(()=>{}); idbDel('pgs',rp.id).catch(()=>{}); } bgImgs.delete(rp.id);
   nb.pages.splice(k,1); if(pi>=nb.pages.length)pi=nb.pages.length-1;
   page=nb.pages[pi]; buildPageList(); refreshPageUI(); scheduleRender();
-  dirtyNbs.add(nb.id); nb.pages.forEach(p=>dirtyPgs.add(p.id));   // 남은 페이지 순서 갱신
+  dirtyNbs.add(nb.id);
+  // 남은 페이지의 순서 번호는 이 기기의 저장본만 갱신 — '편집'으로 치면 노트 전체가 다시 올라가고, 다른 기기에서 지운 쪽까지 새로 고친 것처럼 보임
+  if(idb) nb.pages.slice(k).forEach((p,j)=>{ if(!dirtyPgs.has(p.id) && !stubPgs.has(p.id)) idbPut('pgs',p.id,pgJSON(p,nb.id,k+j)).catch(()=>{}); });
   markDirty(); saveNow();
 }
 function renderThumb(pg, cv){
@@ -3836,7 +3840,7 @@ async function importBackup(file){
   const fmap={};
   for(const f of (data.folders||[])){ const nf={id:uid(),name:f.name,color:f.color}; fmap[f.id]=nf.id; (db.folders=db.folders||[]).push(nf); }
   for(const n of data.notebooks){
-    n.id=uid();
+    n.id=uid(); delete n.del;
     if(n.folder) n.folder=fmap[n.folder]||undefined;
     for(const p of n.pages){
       const oldBg=p.bgId; p.id=uid(); delete p.bgId;
@@ -4120,7 +4124,7 @@ const Cloud = (()=>{
       async function flush(){ if(!c) return; const ids=batchIds; try{ await b.commit(); }catch(e){ for(const x of ids){ pgFail++; qP.add(x); } } b=F.writeBatch(fs); c=0; bytes=0; batchIds=[]; }
       async function tick(){ if(syncing){ setCloudStatus(`올리는 중… ${done}/${total}쪽`); await new Promise(r=>setTimeout(r)); } }   // 화면 갱신(멈춤처럼 보이지 않게)
       for(const id of pgs){ const own=findPageOwner(id);
-        if(!own){ b.delete(dPg(id)); batchIds.push(id); c++; done++; if(c>=100) await flush(); if(done%25===0) await tick(); continue; }
+        if(!own){ done++; continue; }   // 지운 쪽 — 서버 정리는 purgeDeleted()가 맡음
         if(own.p.bgId && !syncing) syncOneBg(own.p.bgId);   // 전체 동기화 중이면 끝난 뒤 syncBgs()가 처리
         if(stubPgs.has(id) && !(await fillStub(id))){ done++; continue; }   // 내용을 못 받은 쪽 — 서버의 필기를 빈 쪽으로 덮어쓰지 않도록 올리지 않음
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
@@ -4170,7 +4174,10 @@ const Cloud = (()=>{
         for(const rf of meta.folders){ if(rf && rf.id && !db.folders.some(f=>f.id===rf.id)) db.folders.push(rf); } }
       // 원격 → 로컬 (원격이 더 최신이거나 로컬에 없음)
       for(const [id,rec] of rNb){ const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
-        if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec); }
+        if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec);
+        else if(typeof rec.data==='string' && rec.data.includes('"del":{')){   // 이 기기의 목록이 더 최신이어도 다른 기기에서 지운 쪽은 반영
+          let d=null; try{ d=JSON.parse(rec.data).del; }catch(e){}
+          const m=mergeDel(localN,d), len=localN.pages.length; localN.pages=withoutDeleted(localN,localN.pages); if(m || localN.pages.length!==len) nbChanged(id); } }
       let pulled=0, shown=false; const pn=rPg.size;
       const order=[...rPg].sort((a,b)=>(a[1].chunks?1:0)-(b[1].chunks?1:0));   // 작은 쪽 먼저 → 큰 쪽을 받는 동안에도 화면을 볼 수 있게
       for(const [id,rec] of order){ const lt=times.pg[id]||0; const localP=findPageById(id);
@@ -4196,28 +4203,61 @@ const Cloud = (()=>{
       setCloudStatus('동기화 중… 화면 정리'); await new Promise(r=>setTimeout(r));
       resyncOpenEditor(); renderLibrary(); redrawEditor();
       if(qN.size||qP.size){ busy=false; setCloudStatus(`동기화 중… 올릴 준비 (${qP.size}쪽)`); await new Promise(r=>setTimeout(r)); await push(); }
-      let rInk=0; for(const [,rp] of rPg) if(remoteHasInk(rp)) rInk++;
-      syncMsg=`동기화됨 · 원격 ${rNb.size}권/${rPg.size}쪽(내용 ${rInk})`; setCloudStatus(syncMsg); updateCloudUI();
+      let rInk=0, rLive=0; for(const [id,rp] of rPg){ if(!findPageById(id)) continue; rLive++; if(remoteHasInk(rp)) rInk++; }   // 지운 쪽은 세지 않음
+      purgeDeleted(rPg).catch(()=>{});
+      syncMsg=`동기화됨 · 원격 ${rNb.size}권/${rLive}쪽(내용 ${rInk})`; setCloudStatus(syncMsg); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
     finally { busy=false; syncing=false; syncBgs().catch(()=>{}); }   // 본문 동기화가 끝난 뒤에야 PDF 배경을 백그라운드로 올리고/내려받음(동시 과부하 방지)
+  }
+  /* 지운 쪽(n.del) — 지운 시각보다 나중에 고친 내용이 있으면 지운 것보다 편집을 우선한다(필기를 잃지 않게) */
+  const lastEdit=id=>dirtyPgs.has(id)?Date.now():(times.pg[id]||0);
+  const isDel=(n,id)=>!!(n.del && n.del[id] && lastEdit(id)<=n.del[id]);
+  function mergeDel(n, del){ let ch=false;
+    for(const id in (del||{})){ const ts=+del[id]||0; if(lastEdit(id)>ts) continue; if(!n.del || !(n.del[id]>=ts)){ (n.del=n.del||{})[id]=ts; ch=true; } }
+    return ch; }
+  function withoutDeleted(n, pages){
+    const keep=pages.filter(p=>!isDel(n,p.id));
+    if(!keep.length && pages.length){ keep.push(pages[0]); delete n.del[pages[0].id]; }   // 두 기기가 서로 다른 쪽을 지워 하나도 안 남는 경우 — 한 쪽은 남김
+    for(const p of pages) if(!keep.includes(p)){ stubPgs.delete(p.id); qP.delete(p.id); bgImgs.delete(p.id); }
+    return keep; }
+  function nbChanged(id){ times.nb[id]=Date.now(); qN.add(id); dirtyNbs.add(id); save(); if(!busy) schedulePush(); }   // 합친 결과가 서버와 다르면 다시 올림
+  // 지운 지 30일이 지난 쪽을 서버와 이 기기에서 정리. 그 전까지는 실수로 지운 경우를 위해 서버에 남겨 둔다
+  async function purgeDeleted(rPg){
+    const old=Date.now()-30*864e5, ids=[]; for(const n of db.notebooks) for(const id in (n.del||{})) if(n.del[id]<old && isDel(n,id) && !findPageById(id)) ids.push([id,n.del[id]]);
+    if(!ids.length) return;
+    try{ const p=new Set(await idbGetAllKeys('pgs')), g=new Set(await idbGetAllKeys('bgs')); for(const [id] of ids){ if(p.has(id)) await idbDel('pgs',id); if(g.has(id)) await idbDel('bgs',id); } }catch(e){}
+    let left=40;
+    for(const [id,ts] of ids){ const rec=rPg.get(id); if(!rec || (rec.updatedAt||0)>ts) continue; if(left--<=0) return;
+      try{ const b=F.writeBatch(fs); for(let i=0;i<(rec.chunks||0);i++) b.delete(F.doc(fs,'users',user.uid,'pgc',id+'_'+i));
+        const g=await F.getDoc(F.doc(fs,'users',user.uid,'bg',id));
+        if(g && g.exists && g.exists()){ const k=(g.data()||{}).n||1; for(let i=0;i<k;i++) b.delete(F.doc(fs,'users',user.uid,'bgc',id+'_'+i)); b.delete(F.doc(fs,'users',user.uid,'bg',id)); }
+        b.delete(dPg(id)); await b.commit(); bgUp.delete(id); saveBg(); if(idb) idbDel('kv','rp:'+id).catch(()=>{});
+      }catch(e){ return; } }
   }
   function applyRemoteNb(id, rec){
     let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
     const idx=db.notebooks.findIndex(x=>x.id===id);
     const existing=idx>=0?db.notebooks[idx]:null;
-    const known=new Set((existing?existing.pages:[]).map(p=>p.id));
+    const known=new Set((existing?existing.pages:[]).map(p=>p.id)); let changed=false;
     for(const ps of (obj.pages||[])) if(!known.has(ps.id)) stubPgs.add(ps.id);   // 목록만 받은 쪽 — 내용은 pg 레코드에서
     // 껍데기만 병합: 제목·폴더·페이지 목록(순서). 페이지 본문은 pg 레코드가 책임.
     if(existing){ existing.title=obj.title; existing.folder=obj.folder; existing.cover=obj.cover;
       // 페이지 목록 동기화(없는 페이지는 빈 셸로 생성, 순서 반영)
-      const pmap=new Map(existing.pages.map(p=>[p.id,p]));
-      existing.pages=(obj.pages||[]).map(ps=>{ const cur=pmap.get(ps.id);
+      const pmap=new Map(existing.pages.map(p=>[p.id,p])), before=existing.pages;
+      mergeDel(existing,obj.del); if(Object.keys(existing.del||{}).some(k=>!(obj.del&&obj.del[k]))) changed=true;
+      const pages=(obj.pages||[]).map(ps=>{ const cur=pmap.get(ps.id);
         return cur?Object.assign(cur,{template:ps.template,paper:ps.paper,bgId:ps.bgId}):{id:ps.id,template:ps.template,paper:ps.paper,bgId:ps.bgId,strokes:[],texts:[],images:[]}; });
+      // 이 기기에만 있는 쪽(지운 표시 없음) = 서버가 아직 모르는 새 쪽 → 빼지 않고 원래 자리에 두고 다시 올림
+      before.forEach((p,i)=>{ if(pages.some(x=>x.id===p.id) || isDel(existing,p.id) || stubPgs.has(p.id)) return;
+        let at=0; for(let j=i-1;j>=0;j--){ const k=pages.findIndex(x=>x.id===before[j].id); if(k>=0){ at=k+1; break; } }
+        pages.splice(at,0,p); changed=true; });
+      existing.pages=withoutDeleted(existing,pages); if(existing.pages.length!==pages.length) changed=true;
     } else {
-      obj.pages=(obj.pages||[]).map(ps=>({id:ps.id,template:ps.template,paper:ps.paper,bgId:ps.bgId,strokes:[],texts:[],images:[]}));
+      obj.pages=withoutDeleted(obj,(obj.pages||[]).map(ps=>({id:ps.id,template:ps.template,paper:ps.paper,bgId:ps.bgId,strokes:[],texts:[],images:[]})));
       db.notebooks.push(obj);
     }
     times.nb[id]=rec.updatedAt||Date.now();
+    if(changed) nbChanged(id);
     keepSaved('nbs',id);
   }
   // 이 기기에 저장된 사본이 있으면 받은 내용으로 함께 바꿔 둔다 — 안 그러면 다음에 켤 때 옛 사본이 나오고, 거기에 쓰면 서버의 새 필기를 덮어쓴다
@@ -4227,6 +4267,9 @@ const Cloud = (()=>{
       else { const o=findPageOwner(id); if(o && !dirtyPgs.has(id)) await idbPut('pgs',id,pgJSON(o.p,o.n.id,o.i)); }
     }catch(e){} }
   async function applyRemotePg(id, rec){
+    const dn=db.notebooks.find(n=>n.del&&n.del[id]);
+    if(dn){ if((rec.updatedAt||0)<=dn.del[id]) return;   // 지운 쪽 — 되살리지 않음
+      delete dn.del[id]; nbChanged(dn.id); }             // 지운 뒤에 다른 기기에서 고친 쪽 — 되살림
     const raw=await readPgData(id, rec); if(raw==null) return;
     let obj=null; try{ obj=JSON.parse(raw); }catch(e){ return; }
     const own=findPageOwner(id);
@@ -4263,7 +4306,7 @@ const Cloud = (()=>{
       const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
         snap.docChanges().forEach(ch=>{ if(busy||syncing||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
           if((rec.updatedAt||0)>(times.nb[id]||0)){ try{ applyRemoteNb(id,rec); }catch(e){} any=true; } });
-        if(any){ saveTimes(); resyncOpenEditor(); renderLibrary(); if(stubPgs.size) pullStubsSoon(); }
+        if(any){ saveTimes(); resyncOpenEditor(); redrawEditor(); renderLibrary(); if(stubPgs.size) pullStubsSoon(); }
       }, ()=>{});
       unsub=()=>{ u1&&u1(); u2&&u2(); };
     }catch(e){}
@@ -4272,7 +4315,7 @@ const Cloud = (()=>{
   function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
   // 보고 있는 페이지의 PDF 배경을 먼저 받도록 표시 (서버에 없는 그림은 watchBg가 올라오는 대로 받음)
   function fetchBgNow(bgId){ if(!on || !bgId || bgHave.has(bgId)) return; bgWant.add(bgId); if(bgDlQ.indexOf(bgId)<0) queueBgDl(bgId); else runBgDl(); }
-  return { parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
+  return { lastEdit:id=>times.pg[id]||0, parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
            ensureBg:fetchBgNow, _plan:(t,r)=>planReconcile(t,r) };
 
   // 순수 함수(테스트용): 로컬시각맵 + 원격목록 → 당길/올릴 id 계획
