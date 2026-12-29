@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28e';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28f';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4025,10 +4025,11 @@ const Cloud = (()=>{
     if(rec && rec.chunks){ let s=''; for(let i=0;i<rec.chunks;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'pgc',id+'_'+i)); if(!(c && c.exists && c.exists())) return null; s+=((c.data()||{}).d||''); } return s; }
     return null;
   }
-  function remoteHasInk(rp){   // 원격 페이지 레코드에 내용이 있는지(청크 저장이면 내용 있음으로 간주)
+  function remoteHasInk(rp){   // 원격 페이지에 내용이 있는지 — 전체 JSON 파싱 없이 문자열로 빠르게 판별(1000+쪽에서 성능)
     if(!rp) return false;
-    if(rp.chunks) return true;
-    try{ const o=JSON.parse(rp.data); return !!((o.strokes&&o.strokes.length)||(o.texts&&o.texts.length)||(o.images&&o.images.length)); }catch(e){ return false; }
+    if(rp.chunks) return true;                 // 청크 저장 = 큰 내용 있음
+    const d=rp.data; if(typeof d!=='string') return false;
+    return /"strokes":\[[^\]]/.test(d) || /"texts":\[[^\]]/.test(d) || /"images":\[[^\]]/.test(d);
   }
 
   async function push(){
@@ -4036,6 +4037,7 @@ const Cloud = (()=>{
     try{
       const nbs=[...qN]; qN.clear(); const pgs=[...qP]; qP.clear();
       const total=pgs.length; let done=0;
+      if(syncing) setCloudStatus(`올리는 중… 노트 목록 ${nbs.length}권`);
       // 노트 껍데기: 일괄 기록(500개 단위)
       { let b=F.writeBatch(fs), c=0;
         for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
@@ -4081,21 +4083,25 @@ const Cloud = (()=>{
       let pulled=0; const pn=rPg.size;
       for(const [id,rec] of rPg){ const lt=times.pg[id]||0; const localP=findPageById(id);
         if(!localP || (rec.updatedAt||0)>lt) await applyRemotePg(id,rec);
-        if(++pulled%25===0){ setCloudStatus(`동기화 중… 받는 중 ${pulled}/${pn}쪽`); await new Promise(r=>setTimeout(r)); } }   // 주기적으로 화면 갱신(멈춤처럼 보이지 않게)
+        if(++pulled%25===0 || pulled===pn){ setCloudStatus(`동기화 중… 받는 중 ${pulled}/${pn}쪽`); await new Promise(r=>setTimeout(r)); } }   // 주기적으로 화면 갱신(멈춤처럼 보이지 않게)
       // 로컬 → 원격 (로컬이 더 최신이거나 원격에 없음)
+      setCloudStatus('동기화 중… 올릴 쪽 확인 중'); await new Promise(r=>setTimeout(r));
+      let scanned=0;
       for(const n of db.notebooks){ const rec=rNb.get(n.id); const lt=times.nb[n.id]||0;
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
         for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
           const localInk=(p.strokes&&p.strokes.length)||(p.texts&&p.texts.length)||(p.images&&p.images.length);
           const remoteInk=remoteHasInk(rp);
           // 재업로드 조건: 원격에 없음 / 로컬이 더 최신 / (로컬엔 필기가 있는데 원격은 비어 있음 → 과거에 빈 채로 올라간 것 자동 복구)
-          if(!rp || pt>(rp.updatedAt||0) || (localInk && !remoteInk)){ if(localInk && !remoteInk) times.pg[p.id]=Date.now(); qP.add(p.id); } } }
+          if(!rp || pt>(rp.updatedAt||0) || (localInk && !remoteInk)){ if(localInk && !remoteInk) times.pg[p.id]=Date.now(); qP.add(p.id); }
+          if(++scanned%200===0){ setCloudStatus(`동기화 중… 올릴 쪽 확인 ${scanned}쪽`); await new Promise(r=>setTimeout(r)); } } }
       // 안전망: 존재하지 않는 폴더에 묶인 노트는 서재(루트)에서 보이도록
       const fids=new Set((db.folders||[]).map(f=>f.id));
       for(const n of db.notebooks){ if(n.folder && !fids.has(n.folder)) n.folder=null; }
       saveTimes();
+      setCloudStatus('동기화 중… 화면 정리'); await new Promise(r=>setTimeout(r));
       resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
-      if(qN.size||qP.size){ busy=false; await push(); }
+      if(qN.size||qP.size){ busy=false; setCloudStatus(`동기화 중… 올릴 준비 (${qP.size}쪽)`); await new Promise(r=>setTimeout(r)); await push(); }
       let rInk=0; for(const [,rp] of rPg) if(remoteHasInk(rp)) rInk++;
       setCloudStatus(`동기화됨 · 원격 ${rNb.size}권/${rPg.size}쪽(내용 ${rInk}) · 내 ${db.notebooks.length}권`); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
