@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28j';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-29a';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -766,6 +766,7 @@ function idbOpen(){ return new Promise((res,rej)=>{
 });}
 function idbGetAll(st){ return new Promise((res,rej)=>{ const q=idb.transaction(st,'readonly').objectStore(st).getAll(); q.onsuccess=()=>res(q.result||[]); q.onerror=()=>rej(q.error); }); }
 function idbGetAllKeys(st){ return new Promise((res,rej)=>{ const q=idb.transaction(st,'readonly').objectStore(st).getAllKeys(); q.onsuccess=()=>res(q.result||[]); q.onerror=()=>rej(q.error); }); }
+function idbHas(st,key){ return new Promise((res,rej)=>{ const q=idb.transaction(st,'readonly').objectStore(st).getKey(key); q.onsuccess=()=>res(q.result!==undefined); q.onerror=()=>rej(q.error); }); }
 function idbPut(st,key,val){ return new Promise((res,rej)=>{ const t=idb.transaction(st,'readwrite'); t.objectStore(st).put(val,key); t.oncomplete=res; t.onerror=()=>rej(t.error); }); }
 function idbGet(st,key){ return new Promise((res,rej)=>{ const q=idb.transaction(st,'readonly').objectStore(st).get(key); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
 function idbDel(st,key){ return new Promise((res,rej)=>{ const t=idb.transaction(st,'readwrite'); t.objectStore(st).delete(key); t.oncomplete=res; t.onerror=()=>rej(t.error); }); }
@@ -774,10 +775,14 @@ function idbDel(st,key){ return new Promise((res,rej)=>{ const t=idb.transaction
 // 필기 중 저장은 '방금 쓴 페이지 하나'만 직렬화 → 노트가 아무리 커져도 저장 비용이 일정(끊김 방지).
 const nbShell=(n)=>JSON.stringify({...n, pages:n.pages.map(p=>({id:p.id,template:p.template,paper:p.paper,bgId:p.bgId}))},
                                   (k,v)=>(k==='_undo'||k==='_redo')?undefined:v);
+// 내용을 아직 못 받은 쪽 — 다른 기기에서 만든 쪽의 '목록'만 있고 필기는 서버에 있는 상태.
+// 이 기기에서는 비어 보일 뿐이므로 서버로 올리면 안 된다(다른 기기의 필기를 빈 쪽으로 덮어씀). 서버 내용을 받으면 해제.
+const stubPgs=new Set();
 // 페이지 레코드는 '자기완결형' — 소유 노트(nb)·순서(i)·종이 정보까지 담아, 노트 목록이 유실돼도 복구 가능
 const pgJSON=(p,nbId,idx)=>JSON.stringify({nb:nbId||'', i:idx||0,
   template:p.template||'lined', paper:p.paper||'cream', bgId:p.bgId||'',
-  strokes:p.strokes||[], texts:p.texts||[], images:p.images||[], pdfText:p.pdfText||''});
+  strokes:p.strokes||[], texts:p.texts||[], images:p.images||[], pdfText:p.pdfText||'',
+  ...(stubPgs.has(p.id)?{stub:1}:{})});   // stub: 서버 내용을 받기 전에 이 기기에서 쓴 것만 담긴 기록
 function findPageById(pid){ for(const n of db.notebooks){ const p=n.pages.find(x=>x.id===pid); if(p) return p; } return null; }
 function findPageOwner(pid){ for(const n of db.notebooks){ const i=n.pages.findIndex(x=>x.id===pid); if(i>=0) return {n,i,p:n.pages[i]}; } return null; }
 
@@ -843,6 +848,7 @@ async function initStorage(){
         if(Array.isArray(p.strokes)){ legacy=true; continue; }            // v2: 내용 인라인
         let c=pgMap.get(p.id); try{ c=(typeof c==='string')?JSON.parse(c):c; }catch(e){ c=null; }
         p.strokes=(c&&c.strokes)||[]; p.texts=(c&&c.texts)||[]; p.images=(c&&c.images)||[]; if(c&&c.pdfText) p.pdfText=c.pdfText;
+        if(!c || c.stub) stubPgs.add(p.id);   // 내용 기록이 이 기기에 없음 → 클라우드에서 받아야 하는 쪽
       }
       // 노트 목록(껍데기)에 빠진 페이지 복구 — 저장 도중 앱이 종료돼 목록만 옛것으로 남은 경우
       const byNb=new Map();
@@ -859,6 +865,7 @@ async function initStorage(){
                    strokes:r.c.strokes||[], texts:r.c.texts||[], images:r.c.images||[]};
           if(r.c.bgId) p.bgId=r.c.bgId;
           if(r.c.pdfText) p.pdfText=r.c.pdfText;
+          if(r.c.stub) stubPgs.add(r.id);
           const at=clamp(r.c.i==null?n.pages.length:r.c.i, 0, n.pages.length);
           n.pages.splice(at,0,p); recovered++;
           dirtyNbs.add(n.id);   // 복구된 목록을 다시 저장
@@ -1125,7 +1132,9 @@ function noteCard(n){
     const draw=()=>renderThumb(pg0,cv); draw();
     const im=loadBgImage(pg0);
     if(im && !(im.complete&&im.naturalWidth)){
-      const h=ev=>{ if(ev.detail===pg0.id){ draw(); removeEventListener('bgloaded',h); } };
+      const h=ev=>{ if(ev.detail!==pg0.id && ev.detail!==pg0.bgId) return;
+        if(!cv.isConnected){ removeEventListener('bgloaded',h); return; }
+        draw(); const i2=loadBgImage(pg0); if(i2&&i2.complete&&i2.naturalWidth) removeEventListener('bgloaded',h); };   // 받은 직후엔 그림이 아직 안 열렸을 수 있어, 실제로 그려질 때까지 기다림
       addEventListener('bgloaded',h);
     }
   }else{
@@ -3790,14 +3799,14 @@ $('#pdfFile').addEventListener('change',e=>{
 });
 
 /* ---------- 백업: 다른 기기(노트북 등)로 노트 옮기기 ---------- */
-function blobToDataURL(bl){ return new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsDataURL(bl); }); }
+function blobToDataURL(bl){ return new Promise((r,j)=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.onerror=()=>j(fr.error||new Error('read')); fr.readAsDataURL(bl); }); }
 async function buildBackup(){
   const data={ app:'suyeonnote', ver:1, exported:Date.now(),
     theme:db.theme, folders:db.folders||[],
     notebooks: db.notebooks.map(n=>JSON.parse(JSON.stringify(n,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v))) };
   const bgs={};
   for(const n of db.notebooks) for(const p of n.pages){
-    if(p.bgId&&idb){ const bl=await idbGet('bgs',p.bgId).catch(()=>null); if(bl) bgs[p.bgId]=await blobToDataURL(bl); }
+    if(p.bgId&&idb){ const bl=await idbGet('bgs',p.bgId).catch(()=>null); if(bl) try{ bgs[p.bgId]=await blobToDataURL(bl); }catch(e){} }
   }
   data.bgs=bgs;
   return data;
@@ -3877,15 +3886,19 @@ $('#backupBtn').onclick=()=>{
    - 비파괴: id 기준 병합, '로컬 편집시각 vs 원격 updatedAt' 최신 우선. 로컬 노트를 자동 삭제하지 않는다.
    - 노트/페이지 본문과 PDF 배경 이미지(base64 청크) 모두 Firestore에 저장 → Storage(결제) 불필요. */
 const Cloud = (()=>{
-  const CFG_KEY='ssamnote_fbcfg', T_KEY='ssamnote_ctimes', BG_KEY='ssamnote_bgup';
+  const CFG_KEY='ssamnote_fbcfg', T_KEY='ssamnote_ctimes', BG_KEY='ssamnote_bgup2';   // 예전 키(ssamnote_bgup)에는 올리지 않은 그림까지 '올림'으로 적혀 있어 쓰지 않는다
   const SDK_VER='10.12.2', SDK_BASE=`https://www.gstatic.com/firebasejs/${SDK_VER}/`;
   let app=null, auth=null, fs=null, st=null, user=null, A=null, F=null, S=null;
   let sdk=null, ready=false, on=false, pushT=null, unsub=null, busy=false, syncing=false;
   const qN=new Set(), qP=new Set();
   let times=readJSON(T_KEY,{nb:{},pg:{}});       // 로컬 편집시각: {nb:{id:ts}, pg:{id:ts}}
-  let bgUp=new Set(readJSON(BG_KEY,[]));          // 업로드 완료한 bgId 집합
+  let bgUp=new Set(readJSON(BG_KEY,[]));          // 서버에 있는 것이 '확인된' bgId 집합 — 이 기기에 있다는 뜻이 아님
+  try{ localStorage.removeItem('ssamnote_bgup'); }catch(e){}
   const BGCHUNK=700000;                           // 배경 base64 청크 크기(Firestore 1MB 문서 한도 회피)
   const bgDlQ=[], bgUpQ=[]; let bgDlRun=false, bgUpRun=false, bgRuleErr=false, bgRuleWarned=false;   // 배경 다운로드/업로드 큐(본문 동기화를 막지 않게 백그라운드 처리)
+  let bgHave=new Set(), bgNeed=new Set();         // 이 기기에 저장된 그림 / 노트에 필요한 그림
+  const bgRemote=new Map(), bgWant=new Set();     // 서버에 있는 그림(id→{n,type}) / 지금 보고 있어 먼저 받을 그림
+  let bgUnsub=null, bgListed=false, syncMsg='';
 
   function readJSON(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)); return v==null?d:v; }catch(e){ return d; } }
   function writeJSON(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
@@ -3922,7 +3935,7 @@ const Cloud = (()=>{
     auth=au.getAuth(app); fs=f.getFirestore(app);
     try{ st=s.getStorage(app); }catch(e){ st=null; }   // Storage 미설정(무료 플랜)이면 배경 동기화만 생략
     try{ await f.enableIndexedDbPersistence(fs); }catch(e){}   // 오프라인 캐시(가능할 때만)
-    au.onAuthStateChanged(auth, u=>{ user=u; on=!!u; updateCloudUI(); if(u){ reconcile().catch(()=>{}); listen(); } else if(unsub){ unsub(); unsub=null; } });
+    au.onAuthStateChanged(auth, u=>{ user=u; on=!!u; updateCloudUI(); if(u){ reconcile().catch(()=>{}); listen(); } else { if(unsub){ unsub(); unsub=null; } stopBgWatch(); } });
     try{ await au.getRedirectResult(auth); }catch(e){}
     ready=true; return true;
   }
@@ -3957,7 +3970,7 @@ const Cloud = (()=>{
       return true;
     }catch(e){ const c=e&&e.code||''; toast(authMsg(c)||('로그인 실패: '+c)); return false; }
   }
-  async function signOut(){ try{ if(auth) await A.signOut(auth); }catch(e){} on=false; user=null; if(unsub){ unsub(); unsub=null; } updateCloudUI(); }
+  async function signOut(){ try{ if(auth) await A.signOut(auth); }catch(e){} on=false; user=null; if(unsub){ unsub(); unsub=null; } stopBgWatch(); updateCloudUI(); }
 
   const dNb=id=>F.doc(fs,'users',user.uid,'nb',id);
   const dPg=id=>F.doc(fs,'users',user.uid,'pg',id);
@@ -3976,52 +3989,90 @@ const Cloud = (()=>{
   function schedulePush(){ clearTimeout(pushT); pushT=setTimeout(()=>push().catch(()=>{}), 1800); }
 
   // PDF 배경 이미지를 Firestore에 base64 청크로 저장 — Storage(결제 Blaze) 없이도 기기 간 전송
+  // 성공(서버에 있음)일 때만 true. 실패는 false 또는 예외 → '올림'으로 세지 않고 다음 동기화 때 다시 시도
   async function uploadBg(bgId){
-    if(bgUp.has(bgId) || !idb || !on) return;
-    try{
-      const bl=await idbGet('bgs',bgId); if(!bl) return;
-      const durl=await blobToDataURL(bl); const ci=durl.indexOf(','); if(ci<0) return;
-      const type=(durl.slice(5,ci).split(';')[0])||'image/jpeg'; const b64=durl.slice(ci+1);
-      const n=Math.max(1, Math.ceil(b64.length/BGCHUNK));
-      for(let i=0;i<n;i++){ await F.setDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i), { d:b64.slice(i*BGCHUNK,(i+1)*BGCHUNK) }); }
-      await F.setDoc(F.doc(fs,'users',user.uid,'bg',bgId), { type, n, updatedAt:Date.now() });
-      bgUp.add(bgId); saveBg();
-    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; } }
+    if(bgUp.has(bgId)) return true;
+    const bl=await idbGet('bgs',bgId); if(!bl || !bl.size) return false;
+    const durl=await blobToDataURL(bl); const ci=durl.indexOf(','); const b64=ci<0?'':durl.slice(ci+1); if(!b64) return false;
+    const type=(durl.slice(5,ci).split(';')[0])||'image/jpeg';
+    const n=Math.ceil(b64.length/BGCHUNK);
+    for(let i=0;i<n;i++){ await F.setDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i), { d:b64.slice(i*BGCHUNK,(i+1)*BGCHUNK) }); }
+    await F.setDoc(F.doc(fs,'users',user.uid,'bg',bgId), { type, n, updatedAt:Date.now() });   // 조각을 모두 올린 뒤에 기록 → 이 기록이 있으면 받을 수 있음
+    bgUp.add(bgId); saveBg(); return true;
   }
-  async function ensureBgLocal(bgId){
-    if(!bgId || !idb || !on) return;
-    const has=await idbGet('bgs',bgId).catch(()=>null); if(has){ bgUp.add(bgId); return; }
-    try{
-      const meta=await F.getDoc(F.doc(fs,'users',user.uid,'bg',bgId));
-      if(!(meta && meta.exists && meta.exists())) return;
-      const md=meta.data()||{}; const n=md.n||1, type=md.type||'image/jpeg'; let b64='';
-      for(let i=0;i<n;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i)); if(!(c && c.exists && c.exists())) return; b64+=((c.data()||{}).d||''); }
-      const bl=await (await fetch('data:'+type+';base64,'+b64)).blob();
-      await idbPut('bgs',bgId,bl); bgUp.add(bgId);
-      // 이미 그려진(빈) 배경 캐시를 비우고 다시 그림 — 에디터/썸네일/서재 표지 갱신
-      try{ bgImgs.delete(bgId); staticValid=false; scheduleRender(); }catch(_){}
-      try{ dispatchEvent(new CustomEvent('bgloaded',{detail:bgId})); }catch(_){}
-    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; bgStat(); } }
+  // 받아서 이 기기에 저장까지 되었을 때만 true
+  async function downloadBg(bgId){
+    if(bgHave.has(bgId)) return true;
+    const md=bgRemote.get(bgId); if(!md) return false;
+    const parts=await Promise.all(Array.from({length:md.n||1},(_,i)=>F.getDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i))));
+    if(parts.some(c=>!(c && c.exists && c.exists()))) return false;
+    const b64=parts.map(c=>(c.data()||{}).d||'').join(''); if(!b64) return false;
+    const bl=await (await fetch('data:'+(md.type||'image/jpeg')+';base64,'+b64)).blob(); if(!bl.size) return false;
+    await idbPut('bgs',bgId,bl); bgHave.add(bgId); bgWant.delete(bgId); bgUp.add(bgId);
+    // 이미 그려진(빈) 배경 캐시를 비우고 다시 그림 — 에디터/썸네일/서재 표지 갱신
+    try{ bgImgs.delete(bgId); if(page && page.bgId===bgId){ staticValid=false; scheduleRender(); }
+      if(nb && $('#pages').classList.contains('open')){ const k=nb.pages.findIndex(p=>p.bgId===bgId); if(k>=0) refreshThumb(k); } }catch(_){}
+    try{ dispatchEvent(new CustomEvent('bgloaded',{detail:bgId})); }catch(_){}
+    return true;
   }
-  let bgDlTot=0,bgDlDone=0,bgUpTot=0,bgUpDone=0;
-  function bgStat(){ if(syncing) return;
+  let bgDlTot=0,bgDlOk=0,bgUpTot=0,bgUpOk=0,bgFail=0,bgErr='';
+  function bgNoteErr(e){ const c=(e&&(e.code||e.message))||''; bgErr=c; if(/permission|insufficient/i.test(c)) bgRuleErr=true; }
+  // 화면에 보이는 숫자는 '시도한 수'가 아니라 실제로 저장된 수
+  function bgStat(slow){ if(syncing) return;
     if(bgRuleErr){ setCloudStatus('⚠ 배경 저장이 보안 규칙에 막힘 — Firestore 규칙을 {document=**}로 바꿔주세요');
       if(!bgRuleWarned){ bgRuleWarned=true; try{ toast('PDF 배경 저장이 막혔어요. Firestore 보안 규칙을 users/{uid}/{document=**} 로 바꿔주세요', 8000); }catch(_){} } return; }
-    const parts=[];
-    if(bgUpTot) parts.push(`배경 올림 ${bgUpDone}/${bgUpTot}`);
-    if(bgDlTot) parts.push(`배경 받기 ${bgDlDone}/${bgDlTot}`);
-    if(parts.length) setCloudStatus('PDF '+parts.join(' · ')+(bgUpDone>=bgUpTot&&bgDlDone>=bgDlTot?' ✓':'…')); }
-  function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0){ bgDlQ.push(bgId); bgDlTot++; } runBgDl(); }
+    if(!bgNeed.size){ if(syncMsg) setCloudStatus(syncMsg); return; }
+    let have=0, onSrv=0, lack=0;
+    for(const id of bgNeed){ const h=bgHave.has(id), r=bgUp.has(id)||bgRemote.has(id); if(h) have++; if(r) onSrv++; if(!h && !r) lack++; }
+    const parts=[]; const all=bgNeed.size;
+    if(bgUpRun) parts.push(`PDF 그림 올리는 중 ${onSrv}/${all}장 — 앱을 켜 두세요`);
+    else if(bgDlRun) parts.push(`PDF 그림 받는 중 ${have}/${all}장`);
+    else parts.push(`PDF 그림 이 기기 ${have}/${all}장 · 서버 ${onSrv}/${all}장${have===all&&onSrv===all?' ✓':''}`);
+    if(lack && bgListed) parts.push(`${lack}장은 아직 서버에 없어요. 그림이 보이는 기기(아이패드)에서 앱을 열어 두세요`);
+    if(bgFail) parts.push(`실패 ${bgFail}장${bgErr?' ('+bgErr+')':''} — ‘지금 동기화’로 다시 시도`);
+    if(slow) parts.push('서버 응답이 늦어요. 인터넷 연결이나 하루 무료 사용량을 확인해 주세요');
+    setCloudStatus((syncMsg&&!bgUpRun&&!bgDlRun?syncMsg+' · ':'')+parts.join(' · ')); }
+  function queueBgDl(bgId){ if(!bgId || bgHave.has(bgId) || !bgRemote.has(bgId)) return; if(bgDlQ.indexOf(bgId)<0){ bgDlQ.push(bgId); bgDlTot++; } runBgDl(); }
+  function queueBgUp(bgId){ if(!bgId || bgUp.has(bgId) || !bgHave.has(bgId)) return; if(bgUpQ.indexOf(bgId)<0){ bgUpQ.push(bgId); bgUpTot++; } runBgUp(); }
+  async function bgBatch(ids, job){   // 4장씩 — 성공한 수를 돌려줌
+    const t=setTimeout(()=>bgStat(true), 30000); let ok=0;
+    try{ await Promise.all(ids.map(async id=>{ try{ if(await job(id)) ok++; else bgFail++; }catch(e){ bgFail++; bgNoteErr(e); } })); }
+    finally{ clearTimeout(t); }
+    return ok;
+  }
   async function runBgDl(){ if(bgDlRun||syncing) return; bgDlRun=true;
-    try{ while(bgDlQ.length && on && !syncing){ const batch=bgDlQ.splice(0,4);
-        await Promise.all(batch.map(id=>ensureBgLocal(id).catch(()=>{}).then(()=>{ bgDlDone++; }))); bgStat(); }
-    } finally { bgDlRun=false; if(bgDlQ.length===0){ bgDlTot=bgDlDone=0; } } }
-  function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0){ bgUpQ.push(bgId); bgUpTot++; } runBgUp(); }
+    try{ while(bgDlQ.length && on && !syncing && !bgRuleErr){
+        for(const id of [...bgWant]){ const i=bgDlQ.indexOf(id); if(i<0) continue; bgWant.delete(id); bgDlQ.splice(i,1); bgDlQ.unshift(id); }   // 보고 있는 쪽부터
+        bgDlOk+=await bgBatch(bgDlQ.splice(0,4), downloadBg); bgStat(); }
+    } finally { bgDlRun=false; if(!bgDlQ.length){ if(bgDlOk) saveBg(); bgDlTot=bgDlOk=0; if([...bgNeed].every(id=>bgHave.has(id))) stopBgWatch(); } bgStat(); } }
   async function runBgUp(){ if(bgUpRun||syncing) return; bgUpRun=true;
-    try{ while(bgUpQ.length && on && !syncing){ const batch=bgUpQ.splice(0,4);
-        await Promise.all(batch.map(id=>uploadBg(id).catch(()=>{}).then(()=>{ bgUpDone++; }))); bgStat(); }
-    } finally { bgUpRun=false; if(bgUpQ.length===0){ bgUpTot=bgUpDone=0; } } }
-  function syncBgs(){ for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ queueBgUp(p.bgId); queueBgDl(p.bgId); } } }
+    const big=bgUpQ.length>=20; if(big) try{ toast(`PDF 그림 ${bgUpQ.length}장을 서버에 올려요. 끝날 때까지 앱을 켜 두세요`, 7000); }catch(_){}
+    try{ while(bgUpQ.length && on && !syncing && !bgRuleErr){ bgUpOk+=await bgBatch(bgUpQ.splice(0,4), uploadBg); bgStat(); }
+    } finally { bgUpRun=false;
+      if(!bgUpQ.length){ if(big && !bgRuleErr) try{ toast(bgFail?`PDF 그림 ${bgUpOk}장을 올렸고 ${bgFail}장은 실패했어요. 다음 동기화 때 다시 올릴게요`:'PDF 그림을 서버에 모두 올렸어요', 6000); }catch(_){} bgUpTot=bgUpOk=0; }
+      bgStat(); } }
+  // 서버의 그림 목록을 지켜봄 — 이 기기에 없는 그림이 있을 때만. 다른 기기가 올리는 대로 바로 받는다
+  function watchBg(){ if(bgUnsub || !on) return;
+    try{ bgUnsub=F.onSnapshot(F.collection(fs,'users',user.uid,'bg'), {includeMetadataChanges:true}, snap=>{   // 바뀐 것이 없어도 '서버 확인 끝남'을 알려 받음
+        snap.docChanges().forEach(ch=>{ const id=ch.doc.id; if(ch.type==='removed'){ bgRemote.delete(id); return; }
+          const d=ch.doc.data()||{}; bgRemote.set(id,{n:d.n||1,type:d.type}); if(bgNeed.has(id)) queueBgDl(id); });
+        if(!(snap.metadata && snap.metadata.fromCache)) bgListed=true;
+        bgStat();
+      }, e=>{ bgUnsub=null; bgNoteErr(e); bgStat(); });
+    }catch(e){ bgUnsub=null; } }
+  function stopBgWatch(){ if(bgUnsub){ try{ bgUnsub(); }catch(e){} bgUnsub=null; } }
+  async function syncBgs(){ if(!on || !idb) return;
+    try{ bgHave=new Set(await idbGetAllKeys('bgs')); }catch(e){ return; }
+    bgNeed=new Set(); for(const n of db.notebooks) for(const p of (n.pages||[])) if(p.bgId) bgNeed.add(p.bgId);
+    bgFail=0; bgErr=''; bgRuleErr=false; let lack=false;   // 막혔던 것도 동기화할 때마다 다시 시도
+    for(const id of bgNeed){ if(!bgHave.has(id)) lack=true; else if(bgRemote.has(id)) bgUp.add(id); }
+    for(const id of bgNeed){ if(bgHave.has(id)) queueBgUp(id); else queueBgDl(id); }
+    if(lack) watchBg();
+    bgStat(); }
+  // 새로 생긴 쪽의 그림 한 장: 있으면 올리고 없으면 받는다
+  async function syncOneBg(bgId){ if(!bgId || !on || !idb) return; bgNeed.add(bgId);
+    if(!bgHave.has(bgId) && await idbGet('bgs',bgId).catch(()=>null)) bgHave.add(bgId);
+    if(bgHave.has(bgId)) queueBgUp(bgId); else { watchBg(); queueBgDl(bgId); } }
 
   // 페이지 본문도 1MB를 넘으면(획이 매우 많은 경우) 청크로 저장 — Firestore 문서 한도(invalid-argument) 회피
   async function writePg(id, json, ua){
@@ -4035,7 +4086,14 @@ const Cloud = (()=>{
   }
   async function readPgData(id, rec){
     if(rec && rec.data!=null) return rec.data;
-    if(rec && rec.chunks){ let s=''; for(let i=0;i<rec.chunks;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'pgc',id+'_'+i)); if(!(c && c.exists && c.exists())) return null; s+=((c.data()||{}).d||''); } return s; }
+    if(rec && rec.chunks){
+      const ck='rp:'+id;   // 큰 쪽은 받은 사본을 보관 → 앱을 켤 때마다 다시 받지 않음(올린 시각이 같을 때만 사용)
+      if(idb) try{ const c=await idbGet('kv',ck); if(c && c.ua===rec.updatedAt && typeof c.s==='string') return c.s; }catch(e){}
+      const parts=await Promise.all(Array.from({length:rec.chunks},(_,i)=>F.getDoc(F.doc(fs,'users',user.uid,'pgc',id+'_'+i))));
+      if(parts.some(c=>!(c && c.exists && c.exists()))) return null;
+      const s=parts.map(c=>(c.data()||{}).d||'').join('');
+      if(idb) idbPut('kv',ck,{ua:rec.updatedAt,s}).catch(()=>{});
+      return s; }
     return null;
   }
   function remoteHasInk(rp){   // 원격 페이지에 내용이 있는지 — 전체 JSON 파싱 없이 문자열로 빠르게 판별(1000+쪽에서 성능)
@@ -4063,7 +4121,8 @@ const Cloud = (()=>{
       async function tick(){ if(syncing){ setCloudStatus(`올리는 중… ${done}/${total}쪽`); await new Promise(r=>setTimeout(r)); } }   // 화면 갱신(멈춤처럼 보이지 않게)
       for(const id of pgs){ const own=findPageOwner(id);
         if(!own){ b.delete(dPg(id)); batchIds.push(id); c++; done++; if(c>=100) await flush(); if(done%25===0) await tick(); continue; }
-        if(own.p.bgId) queueBgUp(own.p.bgId);
+        if(own.p.bgId && !syncing) syncOneBg(own.p.bgId);   // 전체 동기화 중이면 끝난 뒤 syncBgs()가 처리
+        if(stubPgs.has(id) && !(await fillStub(id))){ done++; continue; }   // 내용을 못 받은 쪽 — 서버의 필기를 빈 쪽으로 덮어쓰지 않도록 올리지 않음
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
         const json=pgJSON(own.p, own.n.id, own.i);
         if(json.length<=900000){ b.set(dPg(id), { data:json, updatedAt:ua }); batchIds.push(id); c++; bytes+=json.length; done++;
@@ -4078,6 +4137,23 @@ const Cloud = (()=>{
     } finally { busy=false; }
     if(qN.size||qP.size) schedulePush();
   }
+
+  const hasInk=p=>!!((p.strokes&&p.strokes.length)||(p.texts&&p.texts.length)||(p.images&&p.images.length));
+  // 내용을 못 받은 쪽을 올리기 직전: 서버 내용을 먼저 받아 합친다. 올려도 되면 true
+  async function fillStub(id){
+    try{ const d=await F.getDoc(dPg(id));
+      if(d && d.exists && d.exists()){ await applyRemotePg(id, d.data()); return !stubPgs.has(id); }
+      const own=findPageOwner(id); if(own && hasInk(own.p)){ stubPgs.delete(id); return true; }   // 서버에도 없는 쪽에 이 기기에서 새로 쓴 경우
+    }catch(e){}
+    return false;
+  }
+  // 실시간으로 새 노트가 들어왔을 때 아직 비어 있는 쪽의 내용을 받아 온다
+  let stubT=null;
+  function pullStubsSoon(){ clearTimeout(stubT); stubT=setTimeout(async()=>{ if(!on||busy||syncing) return; let got=0;
+      for(const id of [...stubPgs]){ if(!on||busy||syncing) break; if(!findPageById(id)) continue;
+        try{ const d=await F.getDoc(dPg(id)); if(d && d.exists && d.exists()){ await applyRemotePg(id,d.data()); got++; } }catch(e){} }
+      if(got){ saveTimes(); resyncOpenEditor(); redrawEditor(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); } }, 1500); }
+  function redrawEditor(){ if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } }
 
   // 사인인/주기적: 양방향 비파괴 병합
   async function reconcile(){
@@ -4095,9 +4171,11 @@ const Cloud = (()=>{
       // 원격 → 로컬 (원격이 더 최신이거나 로컬에 없음)
       for(const [id,rec] of rNb){ const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
         if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec); }
-      let pulled=0; const pn=rPg.size;
-      for(const [id,rec] of rPg){ const lt=times.pg[id]||0; const localP=findPageById(id);
-        if(!localP || (rec.updatedAt||0)>lt) await applyRemotePg(id,rec);
+      let pulled=0, shown=false; const pn=rPg.size;
+      const order=[...rPg].sort((a,b)=>(a[1].chunks?1:0)-(b[1].chunks?1:0));   // 작은 쪽 먼저 → 큰 쪽을 받는 동안에도 화면을 볼 수 있게
+      for(const [id,rec] of order){ const lt=times.pg[id]||0; const localP=findPageById(id);
+        if(rec.chunks && !shown){ shown=true; resyncOpenEditor(); renderLibrary(); redrawEditor(); }
+        if(!localP || (rec.updatedAt||0)>lt || stubPgs.has(id)) await applyRemotePg(id,rec);
         if(++pulled%25===0 || pulled===pn){ setCloudStatus(`동기화 중… 받는 중 ${pulled}/${pn}쪽`); await new Promise(r=>setTimeout(r)); } }   // 주기적으로 화면 갱신(멈춤처럼 보이지 않게)
       // 로컬 → 원격 (로컬이 더 최신이거나 원격에 없음)
       setCloudStatus('동기화 중… 올릴 쪽 확인 중'); await new Promise(r=>setTimeout(r));
@@ -4105,8 +4183,9 @@ const Cloud = (()=>{
       for(const n of db.notebooks){ const rec=rNb.get(n.id); const lt=times.nb[n.id]||0;
         if(!rec || lt>(rec.updatedAt||0)) qN.add(n.id);
         for(let i=0;i<n.pages.length;i++){ const p=n.pages[i]; const rp=rPg.get(p.id); const pt=times.pg[p.id]||0;
-          const localInk=(p.strokes&&p.strokes.length)||(p.texts&&p.texts.length)||(p.images&&p.images.length);
+          const localInk=hasInk(p);
           const remoteInk=remoteHasInk(rp);
+          if(stubPgs.has(p.id)){ if(rp || !localInk) continue; stubPgs.delete(p.id); }   // 내용을 못 받은 쪽은 올리지 않음(서버에도 없고 이 기기에서 쓴 것이 있을 때만 올림)
           // 재업로드 조건: 원격에 없음 / 로컬이 더 최신 / (로컬엔 필기가 있는데 원격은 비어 있음 → 과거에 빈 채로 올라간 것 자동 복구)
           if(!rp || pt>(rp.updatedAt||0) || (localInk && !remoteInk)){ if(localInk && !remoteInk) times.pg[p.id]=Date.now(); qP.add(p.id); }
           if(++scanned%200===0){ setCloudStatus(`동기화 중… 올릴 쪽 확인 ${scanned}쪽`); await new Promise(r=>setTimeout(r)); } } }
@@ -4115,18 +4194,19 @@ const Cloud = (()=>{
       for(const n of db.notebooks){ if(n.folder && !fids.has(n.folder)) n.folder=null; }
       saveTimes();
       setCloudStatus('동기화 중… 화면 정리'); await new Promise(r=>setTimeout(r));
-      resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
+      resyncOpenEditor(); renderLibrary(); redrawEditor();
       if(qN.size||qP.size){ busy=false; setCloudStatus(`동기화 중… 올릴 준비 (${qP.size}쪽)`); await new Promise(r=>setTimeout(r)); await push(); }
       let rInk=0; for(const [,rp] of rPg) if(remoteHasInk(rp)) rInk++;
-      let needBg=0, haveBg=0; for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ needBg++; if(bgUp.has(p.bgId)) haveBg++; } }
-      setCloudStatus(`동기화됨 · 원격 ${rNb.size}권/${rPg.size}쪽(내용 ${rInk}) · 배경 ${haveBg}/${needBg}`); updateCloudUI();
+      syncMsg=`동기화됨 · 원격 ${rNb.size}권/${rPg.size}쪽(내용 ${rInk})`; setCloudStatus(syncMsg); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
-    finally { busy=false; syncing=false; syncBgs(); }   // 본문 동기화가 끝난 뒤에야 PDF 배경을 백그라운드로 올리고/내려받음(동시 과부하 방지)
+    finally { busy=false; syncing=false; syncBgs().catch(()=>{}); }   // 본문 동기화가 끝난 뒤에야 PDF 배경을 백그라운드로 올리고/내려받음(동시 과부하 방지)
   }
   function applyRemoteNb(id, rec){
     let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
     const idx=db.notebooks.findIndex(x=>x.id===id);
     const existing=idx>=0?db.notebooks[idx]:null;
+    const known=new Set((existing?existing.pages:[]).map(p=>p.id));
+    for(const ps of (obj.pages||[])) if(!known.has(ps.id)) stubPgs.add(ps.id);   // 목록만 받은 쪽 — 내용은 pg 레코드에서
     // 껍데기만 병합: 제목·폴더·페이지 목록(순서). 페이지 본문은 pg 레코드가 책임.
     if(existing){ existing.title=obj.title; existing.folder=obj.folder; existing.cover=obj.cover;
       // 페이지 목록 동기화(없는 페이지는 빈 셸로 생성, 순서 반영)
@@ -4138,22 +4218,37 @@ const Cloud = (()=>{
       db.notebooks.push(obj);
     }
     times.nb[id]=rec.updatedAt||Date.now();
+    keepSaved('nbs',id);
   }
+  // 이 기기에 저장된 사본이 있으면 받은 내용으로 함께 바꿔 둔다 — 안 그러면 다음에 켤 때 옛 사본이 나오고, 거기에 쓰면 서버의 새 필기를 덮어쓴다
+  async function keepSaved(st,id){ if(!idb) return;
+    try{ if(!(await idbHas(st,id))) return;
+      if(st==='nbs'){ const n=db.notebooks.find(x=>x.id===id); if(n && !dirtyNbs.has(id)) await idbPut('nbs',id,nbShell(n)); }
+      else { const o=findPageOwner(id); if(o && !dirtyPgs.has(id)) await idbPut('pgs',id,pgJSON(o.p,o.n.id,o.i)); }
+    }catch(e){} }
   async function applyRemotePg(id, rec){
     const raw=await readPgData(id, rec); if(raw==null) return;
     let obj=null; try{ obj=JSON.parse(raw); }catch(e){ return; }
     const own=findPageOwner(id);
-    if(own){ Object.assign(own.p,{template:obj.template,paper:obj.paper,bgId:obj.bgId||undefined,
-        strokes:obj.strokes||[],texts:obj.texts||[],images:obj.images||[],pdfText:obj.pdfText||''});
+    let mine=false;
+    if(own){
+      // 내용을 받기 전에 이 기기에서 쓴 것이 있으면 서버 내용에 덧붙인다(어느 쪽도 버리지 않음)
+      const add=(r,l)=>{ r=r||[]; if(!stubPgs.has(id)||!l||!l.length) return r; const ids=new Set(r.map(x=>x&&x.id)); const x=l.filter(o=>o&&(!o.id||!ids.has(o.id))); if(x.length) mine=true; return r.concat(x); };
+      Object.assign(own.p,{template:obj.template,paper:obj.paper,bgId:obj.bgId||undefined,
+        strokes:add(obj.strokes,own.p.strokes),texts:add(obj.texts,own.p.texts),images:add(obj.images,own.p.images),pdfText:obj.pdfText||''});
     } else {
       // 소유 노트가 아직 없으면 잠시 보류 — 다음 reconcile에서 nb 생성 후 채움
       const n=db.notebooks.find(x=>x.id===obj.nb);
       if(n){ const exists=n.pages.find(p=>p.id===id);
         const np={id, template:obj.template, paper:obj.paper, bgId:obj.bgId||undefined, strokes:obj.strokes||[], texts:obj.texts||[], images:obj.images||[], pdfText:obj.pdfText||''};
         if(!exists) n.pages.splice(Math.min(obj.i||0,n.pages.length),0,np); }
+      else return;   // 노트 목록이 아직 안 왔으면 '받음'으로 적지 않음 → 다음에 다시 받음
     }
-    if(obj.bgId) queueBgDl(obj.bgId);
+    stubPgs.delete(id);
+    if(obj.bgId && !syncing) syncOneBg(obj.bgId);   // 전체 동기화 중에는 끝난 뒤 syncBgs()가 한꺼번에 처리
     times.pg[id]=rec.updatedAt||Date.now();
+    if(mine){ times.pg[id]=Date.now(); qP.add(id); dirtyPgs.add(id); save(); }   // 합친 내용을 저장하고 서버에도 올림
+    else await keepSaved('pgs',id);
   }
   // 실시간: 원격 변경 수신 → 해당 레코드만 반영
   function listen(){
@@ -4161,22 +4256,22 @@ const Cloud = (()=>{
     try{
       const u1=F.onSnapshot(cPg(), snap=>{ let any=false;
         snap.docChanges().forEach(async ch=>{ if(busy||syncing) return; if(ch.type==='removed') return;
-          const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0)){ try{ await applyRemotePg(id,rec); }catch(e){} any=true;
+          const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0) || stubPgs.has(id)){ try{ await applyRemotePg(id,rec); }catch(e){} any=true;
             resyncOpenEditor(); if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
         if(any){ saveTimes(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); }
       }, ()=>{});
       const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
         snap.docChanges().forEach(ch=>{ if(busy||syncing||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
           if((rec.updatedAt||0)>(times.nb[id]||0)){ try{ applyRemoteNb(id,rec); }catch(e){} any=true; } });
-        if(any){ saveTimes(); resyncOpenEditor(); renderLibrary(); }
+        if(any){ saveTimes(); resyncOpenEditor(); renderLibrary(); if(stubPgs.size) pullStubsSoon(); }
       }, ()=>{});
       unsub=()=>{ u1&&u1(); u2&&u2(); };
     }catch(e){}
   }
 
   function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
-  // 보고 있는 페이지의 PDF 배경을 큐 맨 앞으로 올려 우선 내려받기(순차 처리라 과부하 없음)
-  function fetchBgNow(bgId){ if(!on || !bgId) return; const i=bgDlQ.indexOf(bgId); if(i>=0) bgDlQ.splice(i,1); bgDlQ.unshift(bgId); runBgDl(); }
+  // 보고 있는 페이지의 PDF 배경을 먼저 받도록 표시 (서버에 없는 그림은 watchBg가 올라오는 대로 받음)
+  function fetchBgNow(bgId){ if(!on || !bgId || bgHave.has(bgId)) return; bgWant.add(bgId); if(bgDlQ.indexOf(bgId)<0) queueBgDl(bgId); else runBgDl(); }
   return { parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
            ensureBg:fetchBgNow, _plan:(t,r)=>planReconcile(t,r) };
 
