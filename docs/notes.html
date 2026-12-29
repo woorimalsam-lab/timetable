@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28c';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28d';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4066,9 +4066,11 @@ const Cloud = (()=>{
   async function reconcile(){
     if(!on || busy || syncing) return; busy=true; syncing=true; setCloudStatus('동기화 중…');
     try{
+      setCloudStatus('동기화 중… 원격 읽는 중');
       const [nbSnap,pgSnap,metaSnap]=await Promise.all([ F.getDocs(cNb()), F.getDocs(cPg()), F.getDoc(dMeta()) ]);
       const rNb=new Map(), rPg=new Map();
       nbSnap.forEach(d=>rNb.set(d.id,d.data())); pgSnap.forEach(d=>rPg.set(d.id,d.data()));
+      setCloudStatus(`동기화 중… 원격 ${rNb.size}권/${rPg.size}쪽 확인`);
       // 메타(폴더 목록)를 먼저 병합 — 폴더가 로컬에 없으면 그 폴더의 노트가 서재에서 안 보이기 때문
       const meta=(metaSnap && metaSnap.exists && metaSnap.exists())? metaSnap.data() : null;
       if(meta && Array.isArray(meta.folders)){ db.folders=db.folders||[];
