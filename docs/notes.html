@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28j';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28k';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3988,34 +3988,35 @@ const Cloud = (()=>{
       bgUp.add(bgId); saveBg();
     }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; } }
   }
-  async function ensureBgLocal(bgId){
-    if(!bgId || !idb || !on) return;
-    const has=await idbGet('bgs',bgId).catch(()=>null); if(has){ bgUp.add(bgId); return; }
+  async function ensureBgLocal(bgId){   // 반환: 'have'(이미 있음)|'got'(새로 받음)|'missing'(원격에 없음)|'err'
+    if(!bgId || !idb || !on) return 'err';
+    const has=await idbGet('bgs',bgId).catch(()=>null); if(has){ bgUp.add(bgId); return 'have'; }
     try{
       const meta=await F.getDoc(F.doc(fs,'users',user.uid,'bg',bgId));
-      if(!(meta && meta.exists && meta.exists())) return;
+      if(!(meta && meta.exists && meta.exists())) return 'missing';   // 원격에 배경이 없음 = iPad가 아직 안 올림
       const md=meta.data()||{}; const n=md.n||1, type=md.type||'image/jpeg'; let b64='';
-      for(let i=0;i<n;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i)); if(!(c && c.exists && c.exists())) return; b64+=((c.data()||{}).d||''); }
+      for(let i=0;i<n;i++){ const c=await F.getDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i)); if(!(c && c.exists && c.exists())) return 'missing'; b64+=((c.data()||{}).d||''); }
       const bl=await (await fetch('data:'+type+';base64,'+b64)).blob();
       await idbPut('bgs',bgId,bl); bgUp.add(bgId);
       // 이미 그려진(빈) 배경 캐시를 비우고 다시 그림 — 에디터/썸네일/서재 표지 갱신
       try{ bgImgs.delete(bgId); staticValid=false; scheduleRender(); }catch(_){}
       try{ dispatchEvent(new CustomEvent('bgloaded',{detail:bgId})); }catch(_){}
-    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; bgStat(); } }
+      return 'got';
+    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; bgStat(); } return 'err'; }
   }
-  let bgDlTot=0,bgDlDone=0,bgUpTot=0,bgUpDone=0;
+  let bgDlTot=0,bgDlDone=0,bgDlMiss=0,bgUpTot=0,bgUpDone=0;
   function bgStat(){ if(syncing) return;
     if(bgRuleErr){ setCloudStatus('⚠ 배경 저장이 보안 규칙에 막힘 — Firestore 규칙을 {document=**}로 바꿔주세요');
       if(!bgRuleWarned){ bgRuleWarned=true; try{ toast('PDF 배경 저장이 막혔어요. Firestore 보안 규칙을 users/{uid}/{document=**} 로 바꿔주세요', 8000); }catch(_){} } return; }
     const parts=[];
     if(bgUpTot) parts.push(`배경 올림 ${bgUpDone}/${bgUpTot}`);
-    if(bgDlTot) parts.push(`배경 받기 ${bgDlDone}/${bgDlTot}`);
+    if(bgDlTot) parts.push(`배경 받기 ${bgDlDone-bgDlMiss}/${bgDlTot}`+(bgDlMiss?` (원격없음 ${bgDlMiss})`:''));
     if(parts.length) setCloudStatus('PDF '+parts.join(' · ')+(bgUpDone>=bgUpTot&&bgDlDone>=bgDlTot?' ✓':'…')); }
   function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0){ bgDlQ.push(bgId); bgDlTot++; } runBgDl(); }
   async function runBgDl(){ if(bgDlRun||syncing) return; bgDlRun=true;
     try{ while(bgDlQ.length && on && !syncing){ const batch=bgDlQ.splice(0,4);
-        await Promise.all(batch.map(id=>ensureBgLocal(id).catch(()=>{}).then(()=>{ bgDlDone++; }))); bgStat(); }
-    } finally { bgDlRun=false; if(bgDlQ.length===0){ bgDlTot=bgDlDone=0; } } }
+        const res=await Promise.all(batch.map(id=>ensureBgLocal(id).catch(()=>'err'))); for(const r of res){ bgDlDone++; if(r==='missing') bgDlMiss++; } bgStat(); }
+    } finally { bgDlRun=false; if(bgDlQ.length===0){ bgDlTot=bgDlDone=bgDlMiss=0; } } }
   function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0){ bgUpQ.push(bgId); bgUpTot++; } runBgUp(); }
   async function runBgUp(){ if(bgUpRun||syncing) return; bgUpRun=true;
     try{ while(bgUpQ.length && on && !syncing){ const batch=bgUpQ.splice(0,4);
@@ -4177,8 +4178,12 @@ const Cloud = (()=>{
   function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
   // 보고 있는 페이지의 PDF 배경을 큐 맨 앞으로 올려 우선 내려받기(순차 처리라 과부하 없음)
   function fetchBgNow(bgId){ if(!on || !bgId) return; const i=bgDlQ.indexOf(bgId); if(i>=0) bgDlQ.splice(i,1); bgDlQ.unshift(bgId); runBgDl(); }
+  // 이 기기의 PDF 배경을 전부 다시 업로드(업로드 완료표시 초기화 후 재전송) — '올렸다고 표시만 되고 실제로 안 올라간' 경우 복구
+  async function reupBg(){ if(!on) return; bgUp=new Set(); saveBg();
+    let q=0; for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId && idb){ const has=await idbGet('bgs',p.bgId).catch(()=>null); if(has){ queueBgUp(p.bgId); q++; } } }
+    if(!q) toast('이 기기에 PDF 배경이 없어요'); }
   return { parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
-           ensureBg:fetchBgNow, _plan:(t,r)=>planReconcile(t,r) };
+           ensureBg:fetchBgNow, reupBg, _plan:(t,r)=>planReconcile(t,r) };
 
   // 순수 함수(테스트용): 로컬시각맵 + 원격목록 → 당길/올릴 id 계획
   function planReconcile(localTimes, remote){
@@ -4243,6 +4248,7 @@ function openCloudDialog(){
     </div>
     <button data-c="out" id="cloudBtnOut" style="display:none"><span class="ic">🚪</span> 로그아웃</button>
     <button data-c="sync"><span class="ic">🔄</span> 지금 동기화</button>
+    <button data-c="reupbg"><span class="ic">🖼️</span> PDF 배경 다시 올리기</button>
     <button data-c="cfg"><span class="ic">⚙️</span> Firebase 설정 ${st.configured?'바꾸기':'넣기'}</button>
     <button data-c="help"><span class="ic">❓</span> 설정 방법 보기</button>`;
   document.body.appendChild(m);
@@ -4256,6 +4262,7 @@ function openCloudDialog(){
     else if(c==='in'){ setCloudStatus('로그인 중…'); await Cloud.signIn(); setCloudStatus(''); }
     else if(c==='out'){ await Cloud.signOut(); }
     else if(c==='sync'){ if(!Cloud.status().on){ toast('먼저 로그인하세요'); return; } setCloudStatus('동기화 중…'); await Cloud.reconcile(); }
+    else if(c==='reupbg'){ if(!Cloud.status().on){ toast('먼저 로그인하세요'); return; } toast('이 기기의 PDF 배경을 모두 다시 올립니다', 3000); Cloud.reupBg(); }
     else if(c==='cfg'){ close(); openCloudConfig(); }
     else if(c==='help'){ close(); openCloudHelp(); } };
 }
