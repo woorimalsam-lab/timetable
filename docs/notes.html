@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28h';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28i';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3885,7 +3885,7 @@ const Cloud = (()=>{
   let times=readJSON(T_KEY,{nb:{},pg:{}});       // 로컬 편집시각: {nb:{id:ts}, pg:{id:ts}}
   let bgUp=new Set(readJSON(BG_KEY,[]));          // 업로드 완료한 bgId 집합
   const BGCHUNK=700000;                           // 배경 base64 청크 크기(Firestore 1MB 문서 한도 회피)
-  const bgDlQ=[], bgUpQ=[]; let bgDlRun=false, bgUpRun=false;   // 배경 다운로드/업로드 큐(본문 동기화를 막지 않게 백그라운드 처리)
+  const bgDlQ=[], bgUpQ=[]; let bgDlRun=false, bgUpRun=false, bgRuleErr=false, bgRuleWarned=false;   // 배경 다운로드/업로드 큐(본문 동기화를 막지 않게 백그라운드 처리)
 
   function readJSON(k,d){ try{ const v=JSON.parse(localStorage.getItem(k)); return v==null?d:v; }catch(e){ return d; } }
   function writeJSON(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
@@ -3986,7 +3986,7 @@ const Cloud = (()=>{
       for(let i=0;i<n;i++){ await F.setDoc(F.doc(fs,'users',user.uid,'bgc',bgId+'_'+i), { d:b64.slice(i*BGCHUNK,(i+1)*BGCHUNK) }); }
       await F.setDoc(F.doc(fs,'users',user.uid,'bg',bgId), { type, n, updatedAt:Date.now() });
       bgUp.add(bgId); saveBg();
-    }catch(e){}
+    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; } }
   }
   async function ensureBgLocal(bgId){
     if(!bgId || !idb || !on) return;
@@ -4001,14 +4001,26 @@ const Cloud = (()=>{
       // 이미 그려진(빈) 배경 캐시를 비우고 다시 그림 — 에디터/썸네일/서재 표지 갱신
       try{ bgImgs.delete(bgId); staticValid=false; scheduleRender(); }catch(_){}
       try{ dispatchEvent(new CustomEvent('bgloaded',{detail:bgId})); }catch(_){}
-    }catch(e){}
+    }catch(e){ const c=(e&&(e.code||e.message))||''; if(/permission|insufficient/i.test(c)){ bgRuleErr=true; bgStat(); } }
   }
-  function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0) bgDlQ.push(bgId); runBgDl(); }
+  let bgDlTot=0,bgDlDone=0,bgUpTot=0,bgUpDone=0;
+  function bgStat(){ if(syncing) return;
+    if(bgRuleErr){ setCloudStatus('⚠ 배경 저장이 보안 규칙에 막힘 — Firestore 규칙을 {document=**}로 바꿔주세요');
+      if(!bgRuleWarned){ bgRuleWarned=true; try{ toast('PDF 배경 저장이 막혔어요. Firestore 보안 규칙을 users/{uid}/{document=**} 로 바꿔주세요', 8000); }catch(_){} } return; }
+    const parts=[];
+    if(bgUpTot) parts.push(`배경 올림 ${bgUpDone}/${bgUpTot}`);
+    if(bgDlTot) parts.push(`배경 받기 ${bgDlDone}/${bgDlTot}`);
+    if(parts.length) setCloudStatus('PDF '+parts.join(' · ')+(bgUpDone>=bgUpTot&&bgDlDone>=bgDlTot?' ✓':'…')); }
+  function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0){ bgDlQ.push(bgId); bgDlTot++; } runBgDl(); }
   async function runBgDl(){ if(bgDlRun||syncing) return; bgDlRun=true;
-    try{ while(bgDlQ.length && on && !syncing){ await ensureBgLocal(bgDlQ.shift()); } } finally { bgDlRun=false; } }
-  function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0) bgUpQ.push(bgId); runBgUp(); }
+    try{ while(bgDlQ.length && on && !syncing){ const batch=bgDlQ.splice(0,4);
+        await Promise.all(batch.map(id=>ensureBgLocal(id).catch(()=>{}).then(()=>{ bgDlDone++; }))); bgStat(); }
+    } finally { bgDlRun=false; if(bgDlQ.length===0){ bgDlTot=bgDlDone=0; } } }
+  function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0){ bgUpQ.push(bgId); bgUpTot++; } runBgUp(); }
   async function runBgUp(){ if(bgUpRun||syncing) return; bgUpRun=true;
-    try{ while(bgUpQ.length && on && !syncing){ await uploadBg(bgUpQ.shift()); } } finally { bgUpRun=false; } }
+    try{ while(bgUpQ.length && on && !syncing){ const batch=bgUpQ.splice(0,4);
+        await Promise.all(batch.map(id=>uploadBg(id).catch(()=>{}).then(()=>{ bgUpDone++; }))); bgStat(); }
+    } finally { bgUpRun=false; if(bgUpQ.length===0){ bgUpTot=bgUpDone=0; } } }
   function syncBgs(){ for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ queueBgUp(p.bgId); queueBgDl(p.bgId); } } }
 
   // 페이지 본문도 1MB를 넘으면(획이 매우 많은 경우) 청크로 저장 — Firestore 문서 한도(invalid-argument) 회피
