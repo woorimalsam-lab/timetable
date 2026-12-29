@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-28b';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-28c';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3879,7 +3879,7 @@ const Cloud = (()=>{
   const CFG_KEY='ssamnote_fbcfg', T_KEY='ssamnote_ctimes', BG_KEY='ssamnote_bgup';
   const SDK_VER='10.12.2', SDK_BASE=`https://www.gstatic.com/firebasejs/${SDK_VER}/`;
   let app=null, auth=null, fs=null, st=null, user=null, A=null, F=null, S=null;
-  let sdk=null, ready=false, on=false, pushT=null, unsub=null, busy=false;
+  let sdk=null, ready=false, on=false, pushT=null, unsub=null, busy=false, syncing=false;
   const qN=new Set(), qP=new Set();
   let times=readJSON(T_KEY,{nb:{},pg:{}});       // 로컬 편집시각: {nb:{id:ts}, pg:{id:ts}}
   let bgUp=new Set(readJSON(BG_KEY,[]));          // 업로드 완료한 bgId 집합
@@ -4003,11 +4003,11 @@ const Cloud = (()=>{
     }catch(e){}
   }
   function queueBgDl(bgId){ if(bgId && bgDlQ.indexOf(bgId)<0) bgDlQ.push(bgId); runBgDl(); }
-  async function runBgDl(){ if(bgDlRun) return; bgDlRun=true;
-    try{ while(bgDlQ.length && on){ await ensureBgLocal(bgDlQ.shift()); } } finally { bgDlRun=false; } }
+  async function runBgDl(){ if(bgDlRun||syncing) return; bgDlRun=true;
+    try{ while(bgDlQ.length && on && !syncing){ await ensureBgLocal(bgDlQ.shift()); } } finally { bgDlRun=false; } }
   function queueBgUp(bgId){ if(bgId && !bgUp.has(bgId) && bgUpQ.indexOf(bgId)<0) bgUpQ.push(bgId); runBgUp(); }
-  async function runBgUp(){ if(bgUpRun) return; bgUpRun=true;
-    try{ while(bgUpQ.length && on){ await uploadBg(bgUpQ.shift()); } } finally { bgUpRun=false; } }
+  async function runBgUp(){ if(bgUpRun||syncing) return; bgUpRun=true;
+    try{ while(bgUpQ.length && on && !syncing){ await uploadBg(bgUpQ.shift()); } } finally { bgUpRun=false; } }
   function syncBgs(){ for(const n of db.notebooks) for(const p of (n.pages||[])){ if(p.bgId){ queueBgUp(p.bgId); queueBgDl(p.bgId); } } }
 
   // 페이지 본문도 1MB를 넘으면(획이 매우 많은 경우) 청크로 저장 — Firestore 문서 한도(invalid-argument) 회피
@@ -4035,26 +4035,36 @@ const Cloud = (()=>{
     if(!on || busy) return; busy=true;
     try{
       const nbs=[...qN]; qN.clear(); const pgs=[...qP]; qP.clear();
-      for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
-        if(!n){ try{ await F.deleteDoc(dNb(id)); }catch(e){} continue; }
-        await F.setDoc(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
-      let pgFail=0;
+      const total=pgs.length; let done=0;
+      // 노트 껍데기: 일괄 기록(500개 단위)
+      { let b=F.writeBatch(fs), c=0;
+        for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
+          if(!n){ b.delete(dNb(id)); } else { b.set(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
+          if(++c>=400){ try{ await b.commit(); }catch(e){} b=F.writeBatch(fs); c=0; } }
+        if(c) try{ await b.commit(); }catch(e){} }
+      // 페이지 본문: 작은 쪽은 일괄(batch)로 왕복 횟수를 크게 줄이고, 1MB 넘는 큰 쪽만 청크로 개별 기록
+      let pgFail=0, b=F.writeBatch(fs), c=0, batchIds=[];
+      async function flush(){ if(!c) return; const ids=batchIds; try{ await b.commit(); }catch(e){ for(const x of ids){ pgFail++; qP.add(x); } } b=F.writeBatch(fs); c=0; batchIds=[]; }
       for(const id of pgs){ const own=findPageOwner(id);
-        if(!own){ try{ await F.deleteDoc(dPg(id)); }catch(e){} continue; }
+        if(!own){ b.delete(dPg(id)); batchIds.push(id); if(++c>=400) await flush(); continue; }
         if(own.p.bgId) queueBgUp(own.p.bgId);
         const ua=times.pg[id]||Date.now(); times.pg[id]=ua;   // 올린 내용과 로컬 시각을 일치시켜 재업로드 누락 방지
-        try{ await writePg(id, pgJSON(own.p, own.n.id, own.i), ua); }   // 한 페이지 실패가 전체 동기화를 멈추지 않도록
-        catch(e){ pgFail++; qP.add(id); } }
+        const json=pgJSON(own.p, own.n.id, own.i);
+        if(json.length<=900000){ b.set(dPg(id), { data:json, updatedAt:ua }); batchIds.push(id); if(++c>=400) await flush(); }
+        else { await flush(); try{ await writePg(id, json, ua); }catch(e){ pgFail++; qP.add(id); } }   // 큰 쪽은 개별 청크 기록
+        done++; if(syncing && (done%20===0 || done===total)) setCloudStatus(`올리는 중… ${done}/${total}쪽`);
+      }
+      await flush();
       saveTimes();
       if(pgFail) try{ toast(pgFail+'개 페이지 업로드 실패 — 다시 시도할게요', 4000); }catch(_){}
-      await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() });
+      try{ await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() }); }catch(e){}
     } finally { busy=false; }
     if(qN.size||qP.size) schedulePush();
   }
 
   // 사인인/주기적: 양방향 비파괴 병합
   async function reconcile(){
-    if(!on || busy) return; busy=true; setCloudStatus('동기화 중…');
+    if(!on || busy || syncing) return; busy=true; syncing=true; setCloudStatus('동기화 중…');
     try{
       const [nbSnap,pgSnap,metaSnap]=await Promise.all([ F.getDocs(cNb()), F.getDocs(cPg()), F.getDoc(dMeta()) ]);
       const rNb=new Map(), rPg=new Map();
@@ -4079,13 +4089,13 @@ const Cloud = (()=>{
       // 안전망: 존재하지 않는 폴더에 묶인 노트는 서재(루트)에서 보이도록
       const fids=new Set((db.folders||[]).map(f=>f.id));
       for(const n of db.notebooks){ if(n.folder && !fids.has(n.folder)) n.folder=null; }
-      saveTimes(); syncBgs();   // 이미 동기화된 페이지의 PDF 배경도 빠진 것만 올리고/내려받음(백그라운드)
+      saveTimes();
       resyncOpenEditor(); renderLibrary(); if(nb && !$('#editor').classList.contains('hidden')) scheduleRender();
       if(qN.size||qP.size){ busy=false; await push(); }
       let rInk=0; for(const [,rp] of rPg) if(remoteHasInk(rp)) rInk++;
       setCloudStatus(`동기화됨 · 원격 ${rNb.size}권/${rPg.size}쪽(내용 ${rInk}) · 내 ${db.notebooks.length}권`); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
-    finally { busy=false; }
+    finally { busy=false; syncing=false; syncBgs(); }   // 본문 동기화가 끝난 뒤에야 PDF 배경을 백그라운드로 올리고/내려받음(동시 과부하 방지)
   }
   function applyRemoteNb(id, rec){
     let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
@@ -4124,13 +4134,13 @@ const Cloud = (()=>{
     if(unsub) return;
     try{
       const u1=F.onSnapshot(cPg(), snap=>{ let any=false;
-        snap.docChanges().forEach(async ch=>{ if(busy) return; if(ch.type==='removed') return;
+        snap.docChanges().forEach(async ch=>{ if(busy||syncing) return; if(ch.type==='removed') return;
           const id=ch.doc.id, rec=ch.doc.data(); if((rec.updatedAt||0)>(times.pg[id]||0)){ try{ await applyRemotePg(id,rec); }catch(e){} any=true;
             resyncOpenEditor(); if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
         if(any){ saveTimes(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); }
       }, ()=>{});
       const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
-        snap.docChanges().forEach(ch=>{ if(busy||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
+        snap.docChanges().forEach(ch=>{ if(busy||syncing||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
           if((rec.updatedAt||0)>(times.nb[id]||0)){ try{ applyRemoteNb(id,rec); }catch(e){} any=true; } });
         if(any){ saveTimes(); resyncOpenEditor(); renderLibrary(); }
       }, ()=>{});
