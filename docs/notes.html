@@ -746,7 +746,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-29b';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-30a';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -1271,7 +1271,7 @@ function folderMenu(f){
     if(a==='rn'){ const t=prompt('폴더 이름',f.name); if(t!=null&&t.trim()){ f.name=t.trim(); saveNow(); renderLibrary(); } }
     else if(a==='del'){ if(confirm(`"${f.name}" 폴더를 삭제할까요?\n폴더 안의 노트는 서재로 이동합니다.`)){
       db.notebooks.forEach(n=>{ if(n.folder===f.id){ delete n.folder; dirtyNbs.add(n.id); } });
-      db.folders=db.folders.filter(x=>x.id!==f.id);
+      db.folders=db.folders.filter(x=>x.id!==f.id); (db.goneF=db.goneF||{})[f.id]=Date.now(); Cloud.pushMeta();   // 지운 폴더 표시도 함께 동기화
       if(curFolder===f.id) curFolder=null;
       saveNow(); renderLibrary(); } }
   };
@@ -1392,7 +1392,8 @@ function bookMenu(n){
     else if(a==='rn'){ const t=prompt('노트 제목',n.title); if(t!=null){ n.title=t.trim()||'제목 없음'; n.updated=Date.now(); dirtyNbs.add(n.id); saveNow(); renderLibrary(); } }
     else if(a==='dup'){ await duplicateNotebook(n); }
     else if(a==='mv'){ folderPickMenu(n); }
-    else if(a==='del'){ if(confirm(`"${n.title}"을(를) 삭제할까요? 되돌릴 수 없습니다.`)){
+    else if(a==='del'){ if(confirm(`"${n.title}"을(를) 삭제할까요?${Cloud.cfg()?' 동기화하는 다른 기기에서도 지워집니다.':''} 되돌릴 수 없습니다.`)){
+      Cloud.markGone(n);   // '지운 노트' 표시 — 다른 기기의 사본이 다시 올라와 되살아나지 않게 함
       n.pages.forEach(p=>{ dirtyPgs.delete(p.id); journalDone('pgs',p.id);
         if(idb){ if(p.bgId) idbDel('bgs',p.bgId).catch(()=>{}); idbDel('pgs',p.id).catch(()=>{}); } bgImgs.delete(p.id); });
       db.notebooks=db.notebooks.filter(x=>x.id!==n.id); dirtyNbs.add(n.id); saveNow(); renderLibrary(); } }
@@ -4116,6 +4117,7 @@ const Cloud = (()=>{
       // 노트 껍데기: 일괄 기록(500개 단위)
       { let b=F.writeBatch(fs), c=0;
         for(const id of nbs){ const n=db.notebooks.find(x=>x.id===id);
+          if(!n && db.gone && db.gone[id]){ try{ await pushGone(id); }catch(e){ qN.add(id); } continue; }   // 지운 노트 — 목록을 없애지 않고 '지웠음'으로 바꿔 둠
           if(!n){ b.delete(dNb(id)); } else { b.set(dNb(id), { data:nbShell(n), updatedAt:times.nb[id]||Date.now() }); }
           if(++c>=400){ try{ await b.commit(); }catch(e){} b=F.writeBatch(fs); c=0; } }
         if(c) try{ await b.commit(); }catch(e){} }
@@ -4137,7 +4139,7 @@ const Cloud = (()=>{
       await flush(); await tick();
       saveTimes();
       if(pgFail) try{ toast(pgFail+'개 페이지 업로드 실패 — 다시 시도할게요', 4000); }catch(_){}
-      try{ await F.setDoc(dMeta(), { folders:db.folders||[], theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() }); }catch(e){}
+      try{ await F.setDoc(dMeta(), { folders:db.folders||[], goneFolders:db.goneF||{}, theme:db.theme||'', order:db.notebooks.map(n=>n.id), updatedAt:Date.now() }); }catch(e){}
     } finally { busy=false; }
     if(qN.size||qP.size) schedulePush();
   }
@@ -4170,10 +4172,15 @@ const Cloud = (()=>{
       setCloudStatus(`동기화 중… 원격 ${rNb.size}권/${rPg.size}쪽 확인`);
       // 메타(폴더 목록)를 먼저 병합 — 폴더가 로컬에 없으면 그 폴더의 노트가 서재에서 안 보이기 때문
       const meta=(metaSnap && metaSnap.exists && metaSnap.exists())? metaSnap.data() : null;
+      const rGoneF=(meta&&meta.goneFolders)||{}; for(const id in rGoneF) if(!(db.goneF&&db.goneF[id])) (db.goneF=db.goneF||{})[id]=rGoneF[id];
+      if(db.goneF && db.folders) db.folders=db.folders.filter(f=>!db.goneF[f.id]);   // 지운 폴더는 되살리지 않음(안의 노트는 아래 안전망이 서재로 옮김)
       if(meta && Array.isArray(meta.folders)){ db.folders=db.folders||[];
-        for(const rf of meta.folders){ if(rf && rf.id && !db.folders.some(f=>f.id===rf.id)) db.folders.push(rf); } }
+        for(const rf of meta.folders){ if(rf && rf.id && !(db.goneF&&db.goneF[rf.id]) && !db.folders.some(f=>f.id===rf.id)) db.folders.push(rf); } }
+      const metaOld=Object.keys(db.goneF||{}).some(id=>!rGoneF[id]);   // 서버가 아직 모르는 '지운 폴더'가 있음
       // 원격 → 로컬 (원격이 더 최신이거나 로컬에 없음)
-      for(const [id,rec] of rNb){ const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
+      const gone0=[];
+      for(const [id,rec] of rNb){ if(!takeNb(id,rec,gone0)) continue;
+        const lt=times.nb[id]||0; const localN=db.notebooks.find(x=>x.id===id);
         if(!localN || (rec.updatedAt||0)>lt) applyRemoteNb(id,rec);
         else if(typeof rec.data==='string' && rec.data.includes('"del":{')){   // 이 기기의 목록이 더 최신이어도 다른 기기에서 지운 쪽은 반영
           let d=null; try{ d=JSON.parse(rec.data).del; }catch(e){}
@@ -4184,6 +4191,8 @@ const Cloud = (()=>{
         if(rec.chunks && !shown){ shown=true; resyncOpenEditor(); renderLibrary(); redrawEditor(); }
         if(!localP || (rec.updatedAt||0)>lt || stubPgs.has(id)) await applyRemotePg(id,rec);
         if(++pulled%25===0 || pulled===pn){ setCloudStatus(`동기화 중… 받는 중 ${pulled}/${pn}쪽`); await new Promise(r=>setTimeout(r)); } }   // 주기적으로 화면 갱신(멈춤처럼 보이지 않게)
+      for(const id in (db.gone||{})) if(!rNb.has(id)) qN.add(id);   // 서버에 아직 '지웠음'이 없는 노트
+      tellGone(gone0);
       // 로컬 → 원격 (로컬이 더 최신이거나 원격에 없음)
       setCloudStatus('동기화 중… 올릴 쪽 확인 중'); await new Promise(r=>setTimeout(r));
       let scanned=0;
@@ -4202,10 +4211,11 @@ const Cloud = (()=>{
       saveTimes();
       setCloudStatus('동기화 중… 화면 정리'); await new Promise(r=>setTimeout(r));
       resyncOpenEditor(); renderLibrary(); redrawEditor();
-      if(qN.size||qP.size){ busy=false; setCloudStatus(`동기화 중… 올릴 준비 (${qP.size}쪽)`); await new Promise(r=>setTimeout(r)); await push(); }
+      if(qN.size||qP.size||metaOld){ busy=false; setCloudStatus(`동기화 중… 올릴 준비 (${qP.size}쪽)`); await new Promise(r=>setTimeout(r)); await push(); }
       let rInk=0, rLive=0; for(const [id,rp] of rPg){ if(!findPageById(id)) continue; rLive++; if(remoteHasInk(rp)) rInk++; }   // 지운 쪽은 세지 않음
-      purgeDeleted(rPg).catch(()=>{});
-      syncMsg=`동기화됨 · 원격 ${rNb.size}권/${rLive}쪽(내용 ${rInk})`; setCloudStatus(syncMsg); updateCloudUI();
+      let rBooks=0; for(const [id,r] of rNb) if(!r.deletedAt && !(db.gone&&db.gone[id])) rBooks++;
+      purgeDeleted(rPg,rNb).catch(()=>{});
+      syncMsg=`동기화됨 · 원격 ${rBooks}권/${rLive}쪽(내용 ${rInk})`; setCloudStatus(syncMsg); updateCloudUI();
     } catch(e){ const c=(e&&(e.code||e.message))||'알수없음'; setCloudStatus('동기화 오류: '+c); try{ toast('동기화 오류: '+c, 5000); }catch(_){}; }
     finally { busy=false; syncing=false; syncBgs().catch(()=>{}); }   // 본문 동기화가 끝난 뒤에야 PDF 배경을 백그라운드로 올리고/내려받음(동시 과부하 방지)
   }
@@ -4221,18 +4231,64 @@ const Cloud = (()=>{
     for(const p of pages) if(!keep.includes(p)){ stubPgs.delete(p.id); qP.delete(p.id); bgImgs.delete(p.id); }
     return keep; }
   function nbChanged(id){ times.nb[id]=Date.now(); qN.add(id); dirtyNbs.add(id); save(); if(!busy) schedulePush(); }   // 합친 결과가 서버와 다르면 다시 올림
+  /* 지운 노트(db.gone: 노트 id → 지운 시각). 서버의 노트 목록에는 {deletedAt, was(지우기 전 목록)}으로 남겨,
+     그 노트를 아직 가진 다른 기기가 '서버에 없는 새 노트'로 알고 다시 올리지 않게 한다.
+     지운 뒤에 다른 기기에서 쓴 것이 있으면 지운 것보다 편집을 우선해 노트를 살린다. 넘겨 보기만 한 것은 편집이 아니다(n.updated는 쓸 때만 바뀜) */
+  const gonePg=new Set();   // 지운 노트에 있던 쪽 — 서버에 남아 있어도 받지 않음
+  const lastUse=n=>Math.max(n.updated||0, 0, ...(n.recordings||[]).map(r=>r.created||0));
+  const inUse=n=>(nb===n && activePid!=null) || !!(rec && rec.noteId===n.id);   // 지금 쓰는 중이거나 녹음 중(rec: 녹음 세션)
+  function markGone(n){ let t=Math.max(Date.now(), lastUse(n)+1); for(const p of n.pages){ t=Math.max(t,(times.pg[p.id]||0)+1); gonePg.add(p.id); stubPgs.delete(p.id); qP.delete(p.id); }
+    (db.gone=db.gone||{})[n.id]=t; if(idb && cfg()) idbPut('kv','gone:'+n.id,nbShell(n)).catch(()=>{}); }
+  async function pushGone(id){ const t=db.gone[id]; let was=null;
+    if(idb) try{ was=await idbGet('kv','gone:'+id); }catch(e){}
+    if(!was){ const d=await F.getDoc(dNb(id)); if(d && d.exists && d.exists()){ const r=d.data()||{}; was=r.was||r.data; } }
+    const rec={ deletedAt:t, updatedAt:t }; if(typeof was==='string') rec.was=was;
+    await F.setDoc(dNb(id), rec); }
+  function unGone(id){ if(db.gone) delete db.gone[id]; times.nb[id]=0; gonePg.clear(); if(idb) idbDel('kv','gone:'+id).catch(()=>{}); save(); }
+  // 서버의 노트 기록 하나를 '지운 노트' 기준으로 먼저 살핀다. 보통 노트처럼 이어서 처리해야 하면 true
+  function takeNb(id, rec, gone0){
+    const g=(db.gone&&db.gone[id])||0, n=db.notebooks.find(x=>x.id===id);
+    if(rec.deletedAt){ const ts=rec.deletedAt;
+      if(n){ if(nb===n) try{ commitSuspended(); commitText(); }catch(e){}   // 그리던 획·입력 중이던 글도 편집으로 침
+        if(lastUse(n)>ts || n.pages.some(p=>lastEdit(p.id)>ts) || inUse(n)){ unGone(id); nbChanged(id); return false; }   // 지운 뒤에 이 기기에서 쓴 노트 — 살림
+        dropNb(n,ts); gone0.push(n.title); return false; }
+      if(ts>g){ (db.gone=db.gone||{})[id]=ts; save(); }
+      try{ for(const p of JSON.parse(rec.was||'{}').pages||[]) gonePg.add(p.id); }catch(e){}
+      return false; }
+    if(!g) return true;
+    let used=0; try{ used=lastUse(JSON.parse(rec.data)); }catch(e){}
+    if(used>g){ unGone(id); return true; }            // 지운 뒤에 다른 기기에서 쓴 노트 — 되살림
+    qN.add(id); if(!busy) schedulePush(); return false;   // 지우기 전 목록이 뒤늦게 올라온 것 — '지웠음'으로 되돌림
+  }
+  // 다른 기기에서 지운 노트를 이 기기의 서재에서 뺌. 필기와 그림은 30일 동안 이 기기에 남겨 둔다(purgeDeleted가 정리)
+  function dropNb(n, ts){ const id=n.id, was=nbShell(n);
+    (db.gone=db.gone||{})[id]=ts; db.notebooks=db.notebooks.filter(x=>x!==n);
+    for(const p of n.pages){ gonePg.add(p.id); stubPgs.delete(p.id); qP.delete(p.id); dirtyPgs.delete(p.id); journalDone('pgs',p.id); bgImgs.delete(p.id); }
+    qN.delete(id); dirtyNbs.delete(id); journalDone('nbs',id);
+    if(idb){ idbPut('kv','gone:'+id,was).catch(()=>{}); idbDel('nbs',id).catch(()=>{}); }
+    openTabs=openTabs.filter(x=>x!==id); db.openTabs=openTabs;
+    const editing=!$('#editor').classList.contains('hidden');
+    if(nb===n){ if(editing) closeEditor(); nb=null; page=null; dirtyNbs.delete(id); qN.delete(id); } else if(editing) renderTabs();
+    save(); }
+  function tellGone(t){ if(t.length) try{ toast(t.length===1?`다른 기기에서 지운 노트 "${t[0]}"을(를) 여기서도 지웠어요`:`다른 기기에서 지운 노트 ${t.length}권을 여기서도 지웠어요`,5000); }catch(e){} }
   // 지운 지 30일이 지난 쪽을 서버와 이 기기에서 정리. 그 전까지는 실수로 지운 경우를 위해 서버에 남겨 둔다
-  async function purgeDeleted(rPg){
-    const old=Date.now()-30*864e5, ids=[]; for(const n of db.notebooks) for(const id in (n.del||{})) if(n.del[id]<old && isDel(n,id) && !findPageById(id)) ids.push([id,n.del[id]]);
-    if(!ids.length) return;
+  async function purgeDeleted(rPg,rNb){
+    const old=Date.now()-30*864e5, ids=[], books=[];
+    for(const [id,r] of rNb){ if(!(r.deletedAt<old) || db.notebooks.some(n=>n.id===id)) continue;   // 지운 노트의 쪽 전부
+      let was=r.was; if(!was && idb) try{ was=await idbGet('kv','gone:'+id); }catch(e){}   // 다른 기기가 서버를 먼저 정리했으면 이 기기에 적어 둔 목록으로
+      if(!was) continue; let w=null; try{ w=JSON.parse(was); }catch(e){ continue; }
+      const own=[...(w.pages||[]).map(p=>p.id), ...Object.keys(w.del||{})].filter(x=>!findPageById(x)); books.push([id,r.deletedAt,own]); for(const x of own) ids.push([x,r.deletedAt]); }
+    for(const n of db.notebooks) for(const id in (n.del||{})) if(n.del[id]<old && isDel(n,id) && !findPageById(id)) ids.push([id,n.del[id]]);
+    if(!ids.length && !books.length) return;
     try{ const p=new Set(await idbGetAllKeys('pgs')), g=new Set(await idbGetAllKeys('bgs')); for(const [id] of ids){ if(p.has(id)) await idbDel('pgs',id); if(g.has(id)) await idbDel('bgs',id); } }catch(e){}
     let left=40;
     for(const [id,ts] of ids){ const rec=rPg.get(id); if(!rec || (rec.updatedAt||0)>ts) continue; if(left--<=0) return;
       try{ const b=F.writeBatch(fs); for(let i=0;i<(rec.chunks||0);i++) b.delete(F.doc(fs,'users',user.uid,'pgc',id+'_'+i));
         const g=await F.getDoc(F.doc(fs,'users',user.uid,'bg',id));
         if(g && g.exists && g.exists()){ const k=(g.data()||{}).n||1; for(let i=0;i<k;i++) b.delete(F.doc(fs,'users',user.uid,'bgc',id+'_'+i)); b.delete(F.doc(fs,'users',user.uid,'bg',id)); }
-        b.delete(dPg(id)); await b.commit(); bgUp.delete(id); saveBg(); if(idb) idbDel('kv','rp:'+id).catch(()=>{});
+        b.delete(dPg(id)); await b.commit(); rPg.delete(id); bgUp.delete(id); saveBg(); if(idb) idbDel('kv','rp:'+id).catch(()=>{});
       }catch(e){ return; } }
+    for(const [id,ts,own] of books) if(!own.some(x=>rPg.has(x))) try{ if(rNb.get(id).was) await F.setDoc(dNb(id),{ deletedAt:ts, updatedAt:ts }); if(idb) await idbDel('kv','gone:'+id); }catch(e){ return; }   // 쪽이 모두 정리되면 '지웠음' 표시만 남김
   }
   function applyRemoteNb(id, rec){
     let obj=null; try{ obj=JSON.parse(rec.data); }catch(e){ return; }
@@ -4267,6 +4323,7 @@ const Cloud = (()=>{
       else { const o=findPageOwner(id); if(o && !dirtyPgs.has(id)) await idbPut('pgs',id,pgJSON(o.p,o.n.id,o.i)); }
     }catch(e){} }
   async function applyRemotePg(id, rec){
+    if(gonePg.has(id) && !findPageById(id)) return;   // 지운 노트의 쪽
     const dn=db.notebooks.find(n=>n.del&&n.del[id]);
     if(dn){ if((rec.updatedAt||0)<=dn.del[id]) return;   // 지운 쪽 — 되살리지 않음
       delete dn.del[id]; nbChanged(dn.id); }             // 지운 뒤에 다른 기기에서 고친 쪽 — 되살림
@@ -4303,10 +4360,11 @@ const Cloud = (()=>{
             resyncOpenEditor(); if(nb && !$('#editor').classList.contains('hidden')){ staticValid=false; scheduleRender(); } } });
         if(any){ saveTimes(); if($('#library')&&!$('#library').classList.contains('hidden')) renderLibrary(); }
       }, ()=>{});
-      const u2=F.onSnapshot(cNb(), snap=>{ let any=false;
+      const u2=F.onSnapshot(cNb(), snap=>{ let any=false; const gone0=[];
         snap.docChanges().forEach(ch=>{ if(busy||syncing||ch.type==='removed') return; const id=ch.doc.id, rec=ch.doc.data();
+          if(!takeNb(id,rec,gone0)) return;
           if((rec.updatedAt||0)>(times.nb[id]||0)){ try{ applyRemoteNb(id,rec); }catch(e){} any=true; } });
-        if(any){ saveTimes(); resyncOpenEditor(); redrawEditor(); renderLibrary(); if(stubPgs.size) pullStubsSoon(); }
+        if(any||gone0.length){ saveTimes(); resyncOpenEditor(); redrawEditor(); renderLibrary(); if(stubPgs.size) pullStubsSoon(); } tellGone(gone0);
       }, ()=>{});
       unsub=()=>{ u1&&u1(); u2&&u2(); };
     }catch(e){}
@@ -4315,7 +4373,7 @@ const Cloud = (()=>{
   function status(){ return { on, ready, configured:!!cfg(), email:(user&&user.email)||'' }; }
   // 보고 있는 페이지의 PDF 배경을 먼저 받도록 표시 (서버에 없는 그림은 watchBg가 올라오는 대로 받음)
   function fetchBgNow(bgId){ if(!on || !bgId || bgHave.has(bgId)) return; bgWant.add(bgId); if(bgDlQ.indexOf(bgId)<0) queueBgDl(bgId); else runBgDl(); }
-  return { lastEdit:id=>times.pg[id]||0, parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
+  return { markGone, pushMeta:()=>{ if(on) schedulePush(); }, lastEdit:id=>times.pg[id]||0, parseCfg, cfg, setCfg, clearCfg, init, signIn, emailAuth, signOut, touch, status, reconcile, isStandalone,
            ensureBg:fetchBgNow, _plan:(t,r)=>planReconcile(t,r) };
 
   // 순수 함수(테스트용): 로컬시각맵 + 원격목록 → 당길/올릴 id 계획
