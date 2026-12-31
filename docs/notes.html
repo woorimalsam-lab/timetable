@@ -98,6 +98,13 @@
   .favstar{position:absolute;top:8px;left:8px;z-index:3;color:#ffcf3f;font-size:17px;
         text-shadow:0 1px 3px rgba(0,0,0,.4);pointer-events:none}
   .cover.pdf .favstar{text-shadow:0 1px 3px rgba(0,0,0,.5)}
+  .pageresults{margin:18px auto 40px;max-width:760px;padding:0 16px}
+  .pr-head{font-size:12px;font-weight:800;color:var(--muted);letter-spacing:.3px;padding:4px 4px 10px;text-transform:none}
+  .pr-row{display:flex;align-items:baseline;gap:10px;width:100%;text-align:left;padding:11px 12px;border-radius:12px;background:var(--panel);border:1px solid var(--line);margin-bottom:7px;color:var(--ink)}
+  .pr-row:hover{background:var(--panel2);border-color:var(--accent)}
+  .pr-row .pr-pg{flex:0 0 auto;min-width:40px;text-align:center;font-weight:800;font-size:12.5px;color:#fff;background:var(--accent);border-radius:7px;padding:3px 6px}
+  .pr-row .pr-nb{flex:0 0 auto;max-width:34%;font-weight:600;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pr-row .pr-snip{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .lib-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:56px 16px;font-size:15px;line-height:1.7}
   .lib-empty small{color:var(--muted);opacity:.8;font-size:12.5px}
   .lib-welcome{grid-column:1/-1;text-align:center;padding:30px 20px 10px;color:var(--ink)}
@@ -749,7 +756,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-31b';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-31c';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -1224,6 +1231,35 @@ function renderLibrary(){
     grid.appendChild(empty);
   }
   wrap.appendChild(grid);
+  if(searching && notes.length) appendPageResults(wrap, notes, q);   // 모든 노트의 쪽을 가로질러 찾아 바로 이동
+}
+/* 전체 검색: 일치한 노트들의 쪽을 훑어 '노트·쪽·일부 문장' 목록으로 보여주고, 누르면 그 쪽으로 바로 이동 */
+function appendPageResults(wrap, notes, q){
+  const MAXR=80; const found=[];
+  outer:
+  for(const n of notes){
+    for(let i=0;i<n.pages.length;i++){
+      const hay=pageHaystack(n.pages[i]);
+      if(hay.toLowerCase().includes(q)){ found.push({n, p:n.pages[i], idx:i, snip:makeSnippet(hay,q)}); if(found.length>=MAXR) break outer; }
+    }
+  }
+  const sec=el('div','pageresults');
+  const h=el('div','pr-head');
+  h.textContent = found.length ? `쪽에서 찾은 내용 ${found.length}${found.length>=MAXR?'+':''}곳 — 눌러서 바로 이동`
+                               : '쪽 안에서는 일치하는 글자가 없어요 (위 노트는 제목이 일치)';
+  sec.appendChild(h);
+  for(const f of found){
+    const row=el('button','pr-row');
+    row.innerHTML=`<span class="pr-pg">${f.idx+1}쪽</span><span class="pr-nb">${esc(f.n.title||'제목 없음')}</span><span class="pr-snip">${esc(f.snip||'(이 쪽에서 일치)')}</span>`;
+    row.onclick=()=>{ const qq=q; librarySearch=''; const s=$('#libSearch'); if(s) s.value=''; openNoteAtPage(f.n, f.p.id, qq); };
+    sec.appendChild(row);
+  }
+  wrap.appendChild(sec);
+}
+function openNoteAtPage(n, pageId, q){
+  n.lastPageId=pageId; open(n);
+  const idx=n.pages.findIndex(p=>p.id===pageId);
+  if(idx>=0){ gotoPage(idx); if(q) flashSearch(pageId, q); }
 }
 /* ---------- 폴더 ---------- */
 function folderCard(f){
