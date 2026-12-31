@@ -120,6 +120,14 @@
   .stmpwords{display:flex;flex-wrap:wrap;gap:8px}
   .stmpwords .stmpw{padding:9px 14px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);color:var(--ink);font-size:14px;font-weight:600}
   .stmpwords .stmpw:hover{border-color:var(--accent)}
+  .tpllib-save{width:100%;padding:11px;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:14px;margin-bottom:12px}
+  .tpllib{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+  .tplcard{position:relative;cursor:pointer;border:1px solid var(--line);border-radius:10px;padding:6px;background:var(--panel2)}
+  .tplcard:hover{border-color:var(--accent)}
+  .tplcard canvas{width:100%;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,.14);display:block}
+  .tplcard .tplnm{font-size:12px;text-align:center;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tplcard .tpldel{position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;font-size:12px;line-height:1}
+  .tpllib-empty{grid-column:1/-1;text-align:center;color:var(--muted);font-size:13px;line-height:1.7;padding:24px 8px}
   .lib-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:56px 16px;font-size:15px;line-height:1.7}
   .lib-empty small{color:var(--muted);opacity:.8;font-size:12.5px}
   .lib-welcome{grid-column:1/-1;text-align:center;padding:30px 20px 10px;color:var(--ink)}
@@ -795,7 +803,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-31e';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-31f';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3921,6 +3929,71 @@ function openStampPicker(){
     paintSel();
   });
 }
+/* ---------- 양식 재사용: 쪽 복제 + 내 템플릿 ---------- */
+async function clonePageDeep(src){
+  const copy=JSON.parse(JSON.stringify(src,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v));
+  const oldBg=copy.bgId; copy.id=uid(); delete copy.bgId;
+  copy.strokes=copy.strokes||[]; copy.texts=copy.texts||[];
+  if(oldBg&&idb){ try{ const bl=await idbGet('bgs',oldBg); if(bl){ await idbPut('bgs',copy.id,bl); copy.bgId=copy.id; } }catch(e){} }
+  (copy.texts||[]).forEach(t=>t.id=uid());
+  if(copy.images) copy.images.forEach(im=>im.id=uid());
+  return copy;
+}
+async function duplicateCurrentPage(){
+  if(!nb||!page) return;
+  const copy=await clonePageDeep(page);
+  nb.pages.splice(pi+1,0,copy);
+  dirtyNbs.add(nb.id); dirtyPgs.add(copy.id); markDirty();
+  gotoPage(pi+1); buildPageList(); toast('이 쪽을 복제했어요');
+}
+function myTemplates(){ if(!Array.isArray(db.myTemplates)) db.myTemplates=[]; return db.myTemplates; }
+function saveCurrentAsTemplate(){
+  if(!page) return;
+  const name=prompt('양식 이름', (nb&&nb.title? nb.title+' 양식':'내 양식'));
+  if(name==null) return;
+  const snap={ template:page.template||'lined', paper:page.paper||'cream',
+    strokes:JSON.parse(JSON.stringify(page.strokes||[])), texts:JSON.parse(JSON.stringify(page.texts||[])) };
+  myTemplates().unshift({id:uid(), name:(name.trim()||'내 양식'), data:snap, created:Date.now()});
+  if(myTemplates().length>24) db.myTemplates=myTemplates().slice(0,24);
+  saveNow(); toast('내 양식으로 저장했어요 — 더보기 > 내 양식에서 새 쪽으로 불러오세요');
+}
+function newPageFromTemplate(tpl){
+  if(!nb) return;
+  const snap=tpl.data||{};
+  const p=newPage(snap.template, snap.paper);
+  p.strokes=JSON.parse(JSON.stringify(snap.strokes||[]));
+  p.texts=JSON.parse(JSON.stringify(snap.texts||[])); p.texts.forEach(t=>t.id=uid());
+  nb.pages.splice(pi+1,0,p);
+  dirtyNbs.add(nb.id); dirtyPgs.add(p.id); markDirty();
+  gotoPage(pi+1); buildPageList(); toast('양식에서 새 쪽을 만들었어요');
+}
+function openTemplateLibrary(){
+  popup('내 양식', pop=>{
+    const save=el('button','tpllib-save'); save.textContent='＋ 지금 이 쪽을 양식으로 저장';
+    save.onclick=()=>{ pop.remove(); $('#backdrop')?.remove(); saveCurrentAsTemplate(); };
+    pop.appendChild(save);
+    const list=el('div','tpllib'); pop.appendChild(list);
+    const draw=()=>{
+      list.innerHTML='';
+      const ts=myTemplates();
+      if(!ts.length){ list.innerHTML='<div class="tpllib-empty">아직 저장한 양식이 없어요.<br>자주 쓰는 쪽을 위 버튼으로 저장해 두면 새 쪽으로 바로 불러올 수 있어요.</div>'; return; }
+      ts.forEach(tpl=>{
+        const card=el('div','tplcard');
+        const cv=el('canvas'); cv.width=120; cv.height=Math.round(120*PAGE_H/PAGE_W);
+        const snap=tpl.data||{};
+        try{ renderThumb({id:'tpl'+tpl.id, template:snap.template||'lined', paper:snap.paper||'cream', strokes:snap.strokes||[], texts:snap.texts||[], images:[]}, cv); }catch(e){}
+        card.appendChild(cv);
+        const nm=el('div','tplnm'); nm.textContent=tpl.name||'내 양식'; card.appendChild(nm);
+        const del=el('button','tpldel'); del.textContent='✕'; del.title='양식 삭제';
+        del.onclick=e=>{ e.stopPropagation(); db.myTemplates=myTemplates().filter(x=>x!==tpl); saveNow(); draw(); };
+        card.appendChild(del);
+        card.onclick=()=>{ pop.remove(); $('#backdrop')?.remove(); newPageFromTemplate(tpl); };
+        list.appendChild(card);
+      });
+    };
+    draw();
+  });
+}
 $('#menuBtn').onclick=()=>{
   if($('#menu')){ $('#menu').remove(); $('#backdrop')?.remove(); return; }
   const bd=el('div','backdrop'); bd.id='backdrop'; bd.onclick=()=>{$('#menu').remove();bd.remove();};
@@ -3935,6 +4008,9 @@ $('#menuBtn').onclick=()=>{
     <div class="div"></div>
     <button data-a="photo"><span class="ic">📷</span> 사진 넣기</button>
     <button data-a="stamp"><span class="ic">🏷️</span> 채점 도장 ✓○★</button>
+    <div class="div"></div>
+    <button data-a="dup"><span class="ic">📑</span> 이 쪽 복제</button>
+    <button data-a="mytpl"><span class="ic">▦</span> 내 양식 (저장·불러오기)</button>
     <div class="div"></div>
     <button data-a="record"><span class="ic">${rec?'⏹️':'🎙️'}</span> ${rec?'녹음 중지':'수업 녹음 시작'}${rec?'':''}</button>
     <button data-a="recordings"><span class="ic">🎧</span> 녹음 다시 듣기${(nb.recordings&&nb.recordings.length)?` <span style="margin-left:auto;color:var(--muted);font-size:12px">${nb.recordings.length}</span>`:''}</button>
@@ -3956,6 +4032,8 @@ $('#menuBtn').onclick=()=>{
     else if(a==='pdf') exportPDF();
     else if(a==='photo'){ $('#imgFile').click(); }
     else if(a==='stamp'){ openStampPicker(); }
+    else if(a==='dup'){ duplicateCurrentPage(); }
+    else if(a==='mytpl'){ openTemplateLibrary(); }
     else if(a==='record'){ toggleRecord(); }
     else if(a==='recordings'){ openRecordings(); }
     else if(a==='timetable'){ window.ComciTimetable&&window.ComciTimetable.open(); }
