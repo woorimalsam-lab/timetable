@@ -139,6 +139,15 @@
   #presentBar .pbc{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.6);cursor:pointer;flex:0 0 auto}
   #presentBar .pbpg{color:#fff;font-size:13px;min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
   #presentBar .pbgap{width:6px}
+  #scrollView{position:fixed;inset:0;z-index:150;background:var(--bg);display:flex;flex-direction:column}
+  #scrollView .svhead{display:flex;align-items:center;gap:12px;padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 10px;border-bottom:1px solid var(--line);background:var(--panel)}
+  #scrollView .svhead b{flex:1;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #scrollView .svhead #svClose{color:var(--accent);font-weight:700;font-size:15px}
+  #scrollView .svhead .svpg{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+  #scrollView .svbody{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:14px;display:flex;flex-direction:column;align-items:center;gap:12px}
+  #scrollView .svpage{position:relative;width:min(820px,100%);background:#fff;border-radius:6px;box-shadow:0 2px 12px rgba(0,0,0,.18);cursor:pointer;overflow:hidden}
+  #scrollView .svpage .svcv{width:100%;display:block}
+  #scrollView .svpage .svnum{position:absolute;left:8px;top:8px;z-index:1;background:rgba(28,34,48,.72);color:#fff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:7px}
   .lib-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:56px 16px;font-size:15px;line-height:1.7}
   .lib-empty small{color:var(--muted);opacity:.8;font-size:12.5px}
   .lib-welcome{grid-column:1/-1;text-align:center;padding:30px 20px 10px;color:var(--ink)}
@@ -814,7 +823,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-31g';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-31h';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -4006,6 +4015,35 @@ function drawPresent(){
     ctx.beginPath(); ctx.arc(p.x,p.y,9,0,7); ctx.fill(); ctx.restore();
   }
 }
+/* ---------- 연속 스크롤 보기 (가상화: 보이는 쪽만 그림 — 1000쪽도 가뿐) ---------- */
+function openScrollView(){
+  if(!nb || !nb.pages.length) return;
+  $('#scrollView')?.remove();
+  const box=el('div'); box.id='scrollView';
+  box.innerHTML=`<div class="svhead"><button id="svClose">‹ 닫기</button><b>${esc(nb.title||'제목 없음')}</b><span class="svpg" id="svPg"></span></div><div class="svbody" id="svBody"></div>`;
+  document.body.appendChild(box);
+  const body=box.querySelector('#svBody'), pgLabel=box.querySelector('#svPg');
+  const views=new Map();   // pageId -> 다시 그리기(보이는 쪽만)
+  const onBg=e=>{ const f=views.get(e.detail); if(f) f(); }; addEventListener('bgloaded',onBg);
+  const renderInto=(d,p)=>{ if(d.querySelector('canvas')) return;
+    const w=Math.min(1100, Math.max(1, Math.round(d.clientWidth*(window.devicePixelRatio||1))));
+    const cv=el('canvas'); cv.width=w; cv.height=Math.round(w*PAGE_H/PAGE_W); cv.className='svcv';
+    d.insertBefore(cv, d.firstChild);
+    const draw=()=>{ if(cv.isConnected){ renderThumb(p,cv); loadBgImage(p); } }; views.set(p.id,draw); draw();
+  };
+  const clearInto=(d,p)=>{ const cv=d.querySelector('canvas'); if(cv) cv.remove(); views.delete(p.id); };
+  const io=new IntersectionObserver(es=>es.forEach(e=>{ const d=e.target, p=nb.pages[+d.dataset.i]; if(!p) return;
+    if(e.isIntersecting) renderInto(d,p); else clearInto(d,p); }),{root:body,rootMargin:'400px'});
+  nb.pages.forEach((p,i)=>{ const d=el('div','svpage'); d.dataset.i=i; d.style.aspectRatio=PAGE_W+' / '+PAGE_H;
+    const num=el('div','svnum'); num.textContent=i+1; d.appendChild(num);
+    d.onclick=()=>{ close(); gotoPage(i); };
+    body.appendChild(d); io.observe(d); });
+  const close=()=>{ io.disconnect(); removeEventListener('bgloaded',onBg); box.remove(); };
+  box.querySelector('#svClose').onclick=close;
+  const upd=()=>{ const avg=body.scrollHeight/nb.pages.length; const cur=clamp(Math.floor((body.scrollTop+body.clientHeight*0.4)/avg)+1,1,nb.pages.length); pgLabel.textContent=cur+' / '+nb.pages.length; };
+  body.addEventListener('scroll',upd,{passive:true});
+  requestAnimationFrame(()=>{ const d=body.children[pi]; if(d) body.scrollTop=d.offsetTop-8; upd(); });
+}
 /* ---------- 양식 재사용: 쪽 복제 + 내 템플릿 ---------- */
 async function clonePageDeep(src){
   const copy=JSON.parse(JSON.stringify(src,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v));
@@ -4090,6 +4128,7 @@ $('#menuBtn').onclick=()=>{
     <button data-a="mytpl"><span class="ic">▦</span> 내 양식 (저장·불러오기)</button>
     <div class="div"></div>
     <button data-a="present"><span class="ic">📽️</span> 수업 발표 모드 (레이저·임시펜)</button>
+    <button data-a="scroll"><span class="ic">📜</span> 연속 스크롤로 훑어보기</button>
     <div class="div"></div>
     <button data-a="record"><span class="ic">${rec?'⏹️':'🎙️'}</span> ${rec?'녹음 중지':'수업 녹음 시작'}${rec?'':''}</button>
     <button data-a="recordings"><span class="ic">🎧</span> 녹음 다시 듣기${(nb.recordings&&nb.recordings.length)?` <span style="margin-left:auto;color:var(--muted);font-size:12px">${nb.recordings.length}</span>`:''}</button>
@@ -4114,6 +4153,7 @@ $('#menuBtn').onclick=()=>{
     else if(a==='dup'){ duplicateCurrentPage(); }
     else if(a==='mytpl'){ openTemplateLibrary(); }
     else if(a==='present'){ enterPresent(); }
+    else if(a==='scroll'){ openScrollView(); }
     else if(a==='record'){ toggleRecord(); }
     else if(a==='recordings'){ openRecordings(); }
     else if(a==='timetable'){ window.ComciTimetable&&window.ComciTimetable.open(); }
