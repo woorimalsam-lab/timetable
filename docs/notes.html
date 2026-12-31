@@ -107,6 +107,19 @@
   .pr-row .pr-pg{flex:0 0 auto;min-width:40px;text-align:center;font-weight:800;font-size:12.5px;color:#fff;background:var(--accent);border-radius:7px;padding:3px 6px}
   .pr-row .pr-nb{flex:0 0 auto;max-width:34%;font-weight:600;font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .pr-row .pr-snip{flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #stampbar{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);transform:translateX(-50%);z-index:70;
+    display:flex;align-items:center;gap:10px;padding:7px 10px 7px 14px;border-radius:14px;background:var(--panel);
+    border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.22);font-size:14px;max-width:92vw}
+  #stampbar .sb-ic{font-size:22px;font-weight:800;line-height:1}
+  #stampbar .sb-tx{color:var(--muted);font-size:13px;white-space:nowrap}
+  #stampbar .sb-chg,#stampbar .sb-off{padding:6px 12px;border-radius:9px;background:var(--panel2);color:var(--ink);font-size:13px;font-weight:700}
+  #stampbar .sb-off{background:var(--accent);color:#fff}
+  .stmpgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .stmpgrid .stmp{height:56px;font-size:30px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);color:#ff3b30;display:flex;align-items:center;justify-content:center}
+  .stmpgrid .stmp:hover{border-color:var(--accent)}
+  .stmpwords{display:flex;flex-wrap:wrap;gap:8px}
+  .stmpwords .stmpw{padding:9px 14px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);color:var(--ink);font-size:14px;font-weight:600}
+  .stmpwords .stmpw:hover{border-color:var(--accent)}
   .lib-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:56px 16px;font-size:15px;line-height:1.7}
   .lib-empty small{color:var(--muted);opacity:.8;font-size:12.5px}
   .lib-welcome{grid-column:1/-1;text-align:center;padding:30px 20px 10px;color:var(--ink)}
@@ -782,7 +795,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-31d';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-31e';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -1121,6 +1134,7 @@ function positionImgbar(){
 let nb=null, pi=0, page=null;           // 현재 노트/페이지 인덱스/페이지
 let tool='pen', color=COLORS[0], penSize=PEN_SIZES[1], ballSize=PEN_SIZES[1], glowSize=PEN_SIZES[2], hlSize=HL_SIZES[1], erSize=ER_SIZES[1];
 let hlColor=HL_COLORS[0], penColorMem=COLORS[0];   // 형광펜 색 기억 / 형광펜 들어가기 전 펜 색
+let armedStamp=null;   // 채점 도장: 선택해 두면 톡 누르는 곳에 찍힘
 let shapeKind='line', shapeSize=PEN_SIZES[1];
 let fingerDraw = db.fingerDraw===true;   // 손가락으로 그리기 (기본 꺼짐=이동/확대 전용). 펜=필기, 손가락=이동
 const SHAPE_KO={line:'직선',rect:'사각형',ellipse:'원',arrow:'화살표'};
@@ -1636,6 +1650,7 @@ function setCurSize(v){ if(tool==='highlighter')hlSize=v; else if(tool==='eraser
 function sizeRange(){ return tool==='highlighter'?[8,48] : tool==='eraser'?[8,100] : [1,20]; }
 
 function setTool(t){
+  if(armedStamp){ disarmStamp(); }   // 도구를 고르면 채점 도장은 끔
   // 형광펜↔다른 도구 전환 시 색을 따로 기억 (형광펜은 밝은 색, 펜은 진한 색을 유지)
   if(t!==tool){
     if(t==='highlighter'){ penColorMem=color; color=hlColor; }
@@ -2944,6 +2959,7 @@ function closeHoldToolMenu(){ $('#holdtools')?.remove(); $('#htbd')?.remove(); }
 const TOOL_TITLES={pen:'만년필',ballpen:'볼펜',highlighter:'형광펜',glow:'글로우 펜',eraser:'지우개',shape:'도형',lasso:'올가미',text:'텍스트'};
 function startTool(e,l){
   const p=toPage(l.x,l.y);
+  if(armedStamp){ placeStamp(p.x,p.y); return; }   // 채점 도장: 누른 곳에 찍고 계속 켜 둠
   // 텍스트 선택 중: 좌우 핸들=너비 조절 / 내부=이동 / 바깥=선택 해제
   if(textSel.length){
     const hs=textSideHandles();
@@ -3865,6 +3881,46 @@ const Trash=(()=>{
 })();
 
 /* ============================ 더보기 메뉴 ============================ */
+/* ---------- 채점 도장·스탬프 ---------- */
+const STAMP_SYMBOLS=[{t:'✓',s:66},{t:'✗',s:60},{t:'○',s:70},{t:'◎',s:66},{t:'★',s:62},{t:'♥',s:56},{t:'💯',s:54},{t:'👍',s:54}];
+const STAMP_WORDS=['참 잘했어요','잘했어요','최고예요','좋아요','다시 확인','검토함','꼼꼼해요','노력했어요'];
+function placeStamp(x,y){
+  if(!armedStamp || !page) return;
+  const sz=armedStamp.size||48;
+  const t={id:uid(), x:x-sz*0.42, y:y-sz*0.6, text:armedStamp.text, color:armedStamp.color||'#ff3b30', size:sz, align:'left', font:'sans', stamp:true};
+  page.texts.push(t); pushUndo({t:'textadd',text:t}); scheduleRender();
+  if(navigator.vibrate) navigator.vibrate(6);
+}
+function armStamp(s){ armedStamp=s; updateStampBar(); }
+function disarmStamp(){ armedStamp=null; updateStampBar(); }
+function updateStampBar(){
+  let bar=$('#stampbar');
+  if(!armedStamp){ bar&&bar.remove(); return; }
+  if(!bar){ bar=el('div'); bar.id='stampbar'; (document.getElementById('editor')||document.body).appendChild(bar); }
+  bar.innerHTML=`<span class="sb-ic" style="color:${armedStamp.color}">${esc(armedStamp.text)}</span>
+    <span class="sb-tx">도장 — 찍을 곳을 톡 누르세요</span>
+    <button class="sb-chg">바꾸기</button><button class="sb-off">끄기</button>`;
+  bar.querySelector('.sb-chg').onclick=openStampPicker;
+  bar.querySelector('.sb-off').onclick=disarmStamp;
+}
+function openStampPicker(){
+  popup('채점 도장', pop=>{
+    let col = (armedStamp&&armedStamp.color) || '#ff3b30';
+    const colRow=el('div','prow'); colRow.style.marginBottom='10px';
+    const STAMP_COLORS=['#ff3b30','#ff2d95','#0a84ff','#34c759','#ff9500','#1c2530'];
+    const paintSel=()=>{ pop.querySelectorAll('.stmp').forEach(b=>b.style.color=col); colRow.querySelectorAll('.sw').forEach(s=>s.classList.toggle('on',s.dataset.c===col)); };
+    STAMP_COLORS.forEach(c=>{ const s=el('button','sw'); s.dataset.c=c; s.style.cssText=`width:28px;height:28px;border-radius:50%;background:${c};border:2px solid rgba(0,0,0,.15)`; s.onclick=()=>{ col=c; paintSel(); }; colRow.appendChild(s); });
+    pop.appendChild(colRow);
+    const grid=el('div','stmpgrid');
+    STAMP_SYMBOLS.forEach(o=>{ const b=el('button','stmp'); b.textContent=o.t; b.title='도장'; b.onclick=()=>{ armStamp({text:o.t,size:o.s,color:col}); pop.remove(); $('#backdrop')?.remove(); toast('도장을 찍을 곳을 톡 누르세요'); }; grid.appendChild(b); });
+    pop.appendChild(grid);
+    pop.insertAdjacentHTML('beforeend','<h4 style="margin:12px 0 8px">칭찬 문구</h4>');
+    const wrow=el('div','stmpwords');
+    STAMP_WORDS.forEach(w=>{ const b=el('button','stmpw'); b.textContent=w; b.onclick=()=>{ armStamp({text:w,size:40,color:col}); pop.remove(); $('#backdrop')?.remove(); toast('도장을 찍을 곳을 톡 누르세요'); }; wrow.appendChild(b); });
+    pop.appendChild(wrow);
+    paintSel();
+  });
+}
 $('#menuBtn').onclick=()=>{
   if($('#menu')){ $('#menu').remove(); $('#backdrop')?.remove(); return; }
   const bd=el('div','backdrop'); bd.id='backdrop'; bd.onclick=()=>{$('#menu').remove();bd.remove();};
@@ -3878,6 +3934,7 @@ $('#menuBtn').onclick=()=>{
     <button data-a="finger"><span class="ic">${fingerDraw?'✍️':'🖐️'}</span> 손가락으로 그리기 <span style="margin-left:auto;color:var(--muted);font-size:12px">${fingerDraw?'켜짐':'꺼짐(펜 전용)'}</span></button>
     <div class="div"></div>
     <button data-a="photo"><span class="ic">📷</span> 사진 넣기</button>
+    <button data-a="stamp"><span class="ic">🏷️</span> 채점 도장 ✓○★</button>
     <div class="div"></div>
     <button data-a="record"><span class="ic">${rec?'⏹️':'🎙️'}</span> ${rec?'녹음 중지':'수업 녹음 시작'}${rec?'':''}</button>
     <button data-a="recordings"><span class="ic">🎧</span> 녹음 다시 듣기${(nb.recordings&&nb.recordings.length)?` <span style="margin-left:auto;color:var(--muted);font-size:12px">${nb.recordings.length}</span>`:''}</button>
@@ -3898,6 +3955,7 @@ $('#menuBtn').onclick=()=>{
     else if(a==='png') exportPNG();
     else if(a==='pdf') exportPDF();
     else if(a==='photo'){ $('#imgFile').click(); }
+    else if(a==='stamp'){ openStampPicker(); }
     else if(a==='record'){ toggleRecord(); }
     else if(a==='recordings'){ openRecordings(); }
     else if(a==='timetable'){ window.ComciTimetable&&window.ComciTimetable.open(); }
