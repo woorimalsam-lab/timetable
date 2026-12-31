@@ -128,6 +128,17 @@
   .tplcard .tplnm{font-size:12px;text-align:center;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .tplcard .tpldel{position:absolute;top:2px;right:2px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;font-size:12px;line-height:1}
   .tpllib-empty{grid-column:1/-1;text-align:center;color:var(--muted);font-size:13px;line-height:1.7;padding:24px 8px}
+  body.presenting .gntabs,body.presenting .gnbar,body.presenting .gnsub{display:none!important}
+  #presentLayer{position:fixed;inset:0;z-index:200;touch-action:none;cursor:crosshair}
+  #presentBar{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);z-index:210;
+    display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:16px;background:rgba(28,34,48,.92);
+    box-shadow:0 8px 30px rgba(0,0,0,.4);backdrop-filter:blur(8px)}
+  #presentBar button{color:#fff;font-size:14px;font-weight:600;padding:8px 12px;border-radius:11px;background:rgba(255,255,255,.08)}
+  #presentBar button.on{background:var(--accent)}
+  #presentBar button.exit{background:#ff3b30}
+  #presentBar .pbc{width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.6);cursor:pointer;flex:0 0 auto}
+  #presentBar .pbpg{color:#fff;font-size:13px;min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+  #presentBar .pbgap{width:6px}
   .lib-empty{grid-column:1/-1;text-align:center;color:var(--muted);padding:56px 16px;font-size:15px;line-height:1.7}
   .lib-empty small{color:var(--muted);opacity:.8;font-size:12.5px}
   .lib-welcome{grid-column:1/-1;text-align:center;padding:30px 20px 10px;color:var(--ink)}
@@ -803,7 +814,7 @@ const COVERS = ['#7b6cf0','#f48fb1','#4fc3f7','#4dd0a6','#ffb74d','#f2708a','#64
 /* ============================ 저장소 ============================ */
 // 노트는 IndexedDB(수백 MB 이상)에 저장. 과거 localStorage(약 5MB) 데이터는 최초 1회 자동 이전.
 // PDF 배경 이미지는 'bgs' 저장소에 페이지별 Blob으로 분리 → 노트 본문 JSON은 작게 유지.
-const APP_VERSION='2026-12-31f';   // 실행 중인 앱 버전(서재 하단 표시)
+const APP_VERSION='2026-12-31g';   // 실행 중인 앱 버전(서재 하단 표시)
 const DB_KEY='ssamnote_db_v2';
 let db = load();                 // 부팅 직후엔 localStorage(있다면)로 시작, initStorage()가 IDB로 교체
 let idb=null;
@@ -3929,6 +3940,72 @@ function openStampPicker(){
     paintSel();
   });
 }
+/* ---------- 수업 발표 모드: 도구 숨김 + 레이저 포인터 + 사라지는 임시 펜 ---------- */
+let present=null;
+const PRESENT_COLORS=['#ff2d95','#ffcc00','#34c759','#0a84ff','#ffffff'];
+function enterPresent(){
+  if(present || !nb) return;
+  const lay=el('canvas'); lay.id='presentLayer';
+  const bar=el('div'); bar.id='presentBar';
+  document.body.appendChild(lay); document.body.appendChild(bar);
+  document.body.classList.add('presenting');
+  present={ mode:'laser', color:PRESENT_COLORS[0], ink:[], cur:null, dot:null, dotT:0, dpr:1, ctx:lay.getContext('2d'), lay, bar };
+  const fit=()=>{ const d=present.dpr=window.devicePixelRatio||1; lay.width=Math.round(innerWidth*d); lay.height=Math.round(innerHeight*d); lay.style.width=innerWidth+'px'; lay.style.height=innerHeight+'px'; };
+  fit(); present._fit=fit; addEventListener('resize',fit);
+  try{ fitPage(); }catch(e){}
+  const pos=e=>({x:e.clientX,y:e.clientY});
+  lay.addEventListener('pointerdown',e=>{ e.preventDefault(); try{lay.setPointerCapture(e.pointerId);}catch(_){}
+    const p=pos(e); present.cur={color:present.color, mode:present.mode, pts:[p], t0:performance.now()}; present.ink.push(present.cur); present.dot=p; present.dotT=performance.now(); });
+  lay.addEventListener('pointermove',e=>{ const p=pos(e); present.dot=p; present.dotT=performance.now(); if(present.cur){ present.cur.pts.push(p); present.cur.t0=performance.now(); } });
+  const endStroke=()=>{ if(present.cur){ present.cur.t0=performance.now(); present.cur=null; } };
+  lay.addEventListener('pointerup',endStroke); lay.addEventListener('pointercancel',endStroke);
+  const loop=()=>{ if(!present) return; drawPresent(); present.raf=requestAnimationFrame(loop); };
+  present.raf=requestAnimationFrame(loop);
+  buildPresentBar();
+  toast('발표 모드 — 화면을 끌면 짧게 비추고, 펜으로 쓰면 잠시 뒤 사라져요');
+}
+function exitPresent(){
+  if(!present) return;
+  cancelAnimationFrame(present.raf); removeEventListener('resize',present._fit);
+  present.lay.remove(); present.bar.remove(); document.body.classList.remove('presenting');
+  present=null; try{ fitPage(); }catch(e){}
+}
+function buildPresentBar(){
+  const b=present.bar;
+  b.innerHTML=`
+    <button data-p="laser" class="${present.mode==='laser'?'on':''}">🔴 레이저</button>
+    <button data-p="pen" class="${present.mode==='pen'?'on':''}">✍️ 임시펜</button>
+    <span class="pbc" id="pbColor" style="background:${present.color}"></span>
+    <button data-p="clear">지우기</button>
+    <span class="pbgap"></span>
+    <button data-p="prev">‹</button><span class="pbpg" id="pbPg">${pi+1}/${nb.pages.length}</span><button data-p="next">›</button>
+    <button data-p="exit" class="exit">나가기</button>`;
+  b.onclick=e=>{ const a=e.target.closest('button,[data-p]')?.dataset.p; if(!a) return;
+    if(a==='laser'||a==='pen'){ present.mode=a; buildPresentBar(); }
+    else if(a==='clear'){ present.ink=[]; }
+    else if(a==='prev'){ if(pi>0){ gotoPage(pi-1); $('#pbPg').textContent=(pi+1)+'/'+nb.pages.length; } }
+    else if(a==='next'){ if(pi<nb.pages.length-1){ gotoPage(pi+1); $('#pbPg').textContent=(pi+1)+'/'+nb.pages.length; } }
+    else if(a==='exit'){ exitPresent(); } };
+  const cc=b.querySelector('#pbColor'); if(cc) cc.onclick=()=>{ const i=PRESENT_COLORS.indexOf(present.color); present.color=PRESENT_COLORS[(i+1)%PRESENT_COLORS.length]; cc.style.background=present.color; };
+}
+function drawPresent(){
+  const {ctx,lay,dpr}=present, now=performance.now();
+  ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,lay.width/dpr,lay.height/dpr);
+  present.ink=present.ink.filter(s=>{ const life=s.mode==='laser'?1000:6000; return s===present.cur || now-s.t0<life; });
+  for(const s of present.ink){
+    const life=s.mode==='laser'?1000:6000, age=Math.max(0,now-s.t0), op=s===present.cur?1:Math.max(0,1-age/life);
+    if(op<=0 || s.pts.length<1) continue;
+    ctx.globalAlpha=op; ctx.strokeStyle=s.color; ctx.lineWidth=s.mode==='laser'?5:4.5; ctx.lineCap='round'; ctx.lineJoin='round';
+    ctx.shadowColor=s.color; ctx.shadowBlur=s.mode==='laser'?14:6;
+    ctx.beginPath(); ctx.moveTo(s.pts[0].x,s.pts[0].y); for(let i=1;i<s.pts.length;i++) ctx.lineTo(s.pts[i].x,s.pts[i].y);
+    if(s.pts.length===1) ctx.lineTo(s.pts[0].x+0.1,s.pts[0].y); ctx.stroke();
+  }
+  ctx.shadowBlur=0; ctx.globalAlpha=1;
+  if(present.mode==='laser' && present.dot && (present.cur || now-present.dotT<1400)){
+    const p=present.dot; ctx.save(); ctx.shadowColor=present.color; ctx.shadowBlur=20; ctx.fillStyle=present.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,9,0,7); ctx.fill(); ctx.restore();
+  }
+}
 /* ---------- 양식 재사용: 쪽 복제 + 내 템플릿 ---------- */
 async function clonePageDeep(src){
   const copy=JSON.parse(JSON.stringify(src,(k,v)=>(k==='_undo'||k==='_redo')?undefined:v));
@@ -4012,6 +4089,8 @@ $('#menuBtn').onclick=()=>{
     <button data-a="dup"><span class="ic">📑</span> 이 쪽 복제</button>
     <button data-a="mytpl"><span class="ic">▦</span> 내 양식 (저장·불러오기)</button>
     <div class="div"></div>
+    <button data-a="present"><span class="ic">📽️</span> 수업 발표 모드 (레이저·임시펜)</button>
+    <div class="div"></div>
     <button data-a="record"><span class="ic">${rec?'⏹️':'🎙️'}</span> ${rec?'녹음 중지':'수업 녹음 시작'}${rec?'':''}</button>
     <button data-a="recordings"><span class="ic">🎧</span> 녹음 다시 듣기${(nb.recordings&&nb.recordings.length)?` <span style="margin-left:auto;color:var(--muted);font-size:12px">${nb.recordings.length}</span>`:''}</button>
     <div class="div"></div>
@@ -4034,6 +4113,7 @@ $('#menuBtn').onclick=()=>{
     else if(a==='stamp'){ openStampPicker(); }
     else if(a==='dup'){ duplicateCurrentPage(); }
     else if(a==='mytpl'){ openTemplateLibrary(); }
+    else if(a==='present'){ enterPresent(); }
     else if(a==='record'){ toggleRecord(); }
     else if(a==='recordings'){ openRecordings(); }
     else if(a==='timetable'){ window.ComciTimetable&&window.ComciTimetable.open(); }
